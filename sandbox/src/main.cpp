@@ -85,6 +85,12 @@ protected:
         }
         m_prevTabDown = tabDown;
 
+        // Edge-triggered G drops the player safely onto the ground beneath the current camera & switches to Play mode
+        const bool gDown = !kbBlocked && window().isKeyDown(vge::Key::G);
+        if (gDown && !m_prevGDown) {
+            dropPlayerUnderCamera();
+        }
+        m_prevGDown = gDown;
         // Update Camera + Character Controller
         if (m_cameraMode == CameraMode::WowPlayCharacter) {
             updateWowPlayMode(dt);
@@ -135,30 +141,110 @@ private:
     // =========================================================================
     // World & Character Loading
     // =========================================================================
-    void replaceWorldEntity(const vge::WorldSceneAsset& world) {
-        if (m_scene.isValid(m_activeWorldRoot)) {
-            m_scene.destroyEntity(m_activeWorldRoot);
-            m_activeWorldRoot = vge::kNullEntity;
+    void dropPlayerUnderCamera() {
+        const vge::Vec3 eye = (m_cameraMode == CameraMode::FreeFlyWorld) ? m_flyPos : m_lastCameraEye;
+        const float maxDrop = std::max(800.0f, (m_worldBounds.max.y - m_worldBounds.min.y) + 200.0f);
+        // First try directly below the camera eye; if camera is underground or over a hole, search from top of world!
+        auto hit = m_collision.sampleGroundHeight(eye.x, eye.z, eye.y + 2.0f, maxDrop);
+        if (!hit.hit) {
+            hit = m_collision.sampleGroundHeight(eye.x, eye.z, m_worldBounds.max.y + 50.0f, maxDrop);
         }
-        m_activeWorldRoot = m_scene.spawnWorld(world);
-        m_worldBounds = world.bounds;
-        m_worldName = world.name;
-
-        // Spawn player safely on walkable surface
-        m_player.position = world.suggestedSpawn;
-        m_player.verticalVelocity = 0.0f;
-        m_player.grounded = true;
-        m_player.yawDeg = 180.0f; // Face towards North (-Z) Keep by default
-        m_orbitYawDeg = 0.0f;
-        m_orbitPitchDeg = 18.0f;
+        if (hit.hit) {
+            m_player.position = {eye.x, hit.y + 0.05f, eye.z};
+            m_player.verticalVelocity = 0.0f;
+            m_player.grounded = true;
+            m_statusMsg = std::format("Dropped player onto ground at ({:.1f}, {:.2f}, {:.1f})",
+                m_player.position.x, m_player.position.y, m_player.position.z);
+        } else {
+            m_player.position = m_collision.findSafeSpawnPoint({eye.x, eye.z});
+            m_player.verticalVelocity = 0.0f;
+            m_player.grounded = true;
+            m_statusMsg = std::format("Moved player to nearest solid ground ({:.1f}, {:.2f}, {:.1f})",
+                m_player.position.x, m_player.position.y, m_player.position.z);
+        }
         syncPlayerEntityTransform();
+        m_cameraMode = CameraMode::WowPlayCharacter;
+    }
 
-        // Auto-tune shadow radius for scene scale
-        const float span = std::max(
-            m_worldBounds.max.x - m_worldBounds.min.x,
-            m_worldBounds.max.z - m_worldBounds.min.z
+    void replaceWorldEntity(const vge::WorldSceneAsset& world, bool append = false) {
+        if (!append) {
+            for (const auto e : m_worldRoots) {
+                if (m_scene.isValid(e)) m_scene.destroyEntity(e);
+            }
+            m_worldRoots.clear();
+            if (m_scene.isValid(m_customGroundEntity)) {
+                m_scene.destroyEntity(m_customGroundEntity);
+                m_customGroundEntity = vge::kNullEntity;
+            }
+            m_worldBounds = world.bounds;
+            m_worldName = world.name;
+            m_worldAppliedOffset = world.appliedOffset;
+            m_hasWorldOffset = true;
+            m_customGroundY = world.bounds.min.y;
+        } else {
+            m_worldBounds.expand(world.bounds.min);
+            m_worldBounds.expand(world.bounds.max);
+            m_worldName += " + " + world.name;
+        }
+
+        m_worldRoots.push_back(m_scene.spawnWorld(world));
+
+        if (!append) {
+            // Spawn player safely on walkable surface
+            m_player.position = world.suggestedSpawn;
+            m_player.verticalVelocity = 0.0f;
+            m_player.grounded = true;
+            m_player.yawDeg = 180.0f;
+            m_orbitYawDeg = 0.0f;
+            m_orbitPitchDeg = 18.0f;
+            syncPlayerEntityTransform();
+
+            const float span = std::max(
+                m_worldBounds.max.x - m_worldBounds.min.x,
+                m_worldBounds.max.z - m_worldBounds.min.z
+            );
+            m_pbrRenderer->settings().shadowRadius = std::clamp(span * 0.45f, 22.0f, 150.0f);
+        }
+    }
+
+    void addOrUpdateGroundPlane(float yHeight) {
+        m_customGroundY = yHeight;
+        if (m_scene.isValid(m_customGroundEntity)) {
+            m_scene.destroyEntity(m_customGroundEntity);
+            m_customGroundEntity = vge::kNullEntity;
+        }
+
+        const vge::Vec3 c = m_worldBounds.center();
+        const float spanX = std::max(80.0f, (m_worldBounds.max.x - m_worldBounds.min.x) * 1.6f);
+        const float spanZ = std::max(80.0f, (m_worldBounds.max.z - m_worldBounds.min.z) * 1.6f);
+        const float size = std::max(spanX, spanZ);
+        const float h = size * 0.5f;
+
+        const auto tex = m_assets->createCheckerTexture(256, 32, {162, 160, 150}, {126, 124, 114});
+        const auto nrm = m_assets->createBevelNormalTexture(256, 64);
+        const auto mat = m_assets->createMaterial(
+            "Auto_GroundPlane",
+            {.baseColorFactor = {0.86f, 0.88f, 0.82f, 1.0f}, .metallicFactor = 0.02f, .roughnessFactor = 0.82f, .normalScale = 0.7f},
+            tex, nrm
         );
-        m_pbrRenderer->settings().shadowRadius = std::clamp(span * 0.45f, 22.0f, 120.0f);
+        const auto mesh = m_assets->createPlaneMesh("AutoGround", size, size * 0.15f);
+
+        m_customGroundEntity = m_scene.createEntity("Auto_GroundPlane");
+        m_scene.transform(m_customGroundEntity).position = {c.x, yHeight, c.z};
+        m_scene.addMeshRenderer(m_customGroundEntity, {.mesh = mesh, .material = mat, .castShadow = false});
+
+        // Register walkable ground triangles directly into CollisionWorld!
+        m_collision.addTriangle({c.x - h, yHeight, c.z + h}, {c.x + h, yHeight, c.z + h}, {c.x + h, yHeight, c.z - h});
+        m_collision.addTriangle({c.x - h, yHeight, c.z + h}, {c.x + h, yHeight, c.z - h}, {c.x - h, yHeight, c.z - h});
+        (void)m_collision.findSafeSpawnPoint({c.x, c.z});
+
+        if (m_player.position.y < yHeight) {
+            m_player.position.y = yHeight;
+            m_player.verticalVelocity = 0.0f;
+            m_player.grounded = true;
+            syncPlayerEntityTransform();
+        }
+        m_statusMsg = std::format("Added {:.0f}m x {:.0f}m walkable ground at Y = {:.2f}", size, size, yHeight);
     }
 
     void loadStormwindPlazaDemo() {
@@ -181,6 +267,7 @@ private:
 
         m_collision.addTriangle({-12, 0, 12}, {12, 0, 12}, {12, 0, -12});
         m_collision.addTriangle({-12, 0, 12}, {12, 0, -12}, {-12, 0, -12});
+        (void)m_collision.findSafeSpawnPoint({0.0f, 0.0f});
 
         vge::WorldSceneAsset studio;
         studio.name = "Studio Floor";
@@ -199,35 +286,54 @@ private:
     void loadWorldFromPath(const std::filesystem::path& path) {
         try {
             const std::string ext = toLowerCopy(path.extension().string());
-            m_collision.clear();
+            const bool append = m_appendWorldMode && !m_worldRoots.empty();
+            if (!append) {
+                m_collision.clear();
+            }
 
             if (ext == ".obj") {
-                const auto world = vge::loadObjWorld(*m_assets, m_collision, path, true);
-                replaceWorldEntity(world);
-                m_statusMsg = std::format("Loaded OBJ World '{}' ({} batches, {} collision tris)",
+                const std::optional<vge::Vec3> sharedOff = (append && m_hasWorldOffset)
+                    ? std::optional<vge::Vec3>(m_worldAppliedOffset)
+                    : std::nullopt;
+                const auto world = vge::loadObjWorld(*m_assets, m_collision, path, true, sharedOff);
+                replaceWorldEntity(world, append);
+                m_statusMsg = std::format("{} OBJ '{}' ({} batches, {} col tris)",
+                    append ? "Appended" : "Loaded",
                     world.name, world.chunks.size(), m_collision.triangleCount());
             } else if (ext == ".wmo") {
                 const auto world = vge::loadWowWmo(*m_assets, m_collision, path);
-                replaceWorldEntity(world);
-                m_statusMsg = std::format("Loaded WoW WMO '{}' ({} batches, {} collision tris)",
+                replaceWorldEntity(world, append);
+                m_statusMsg = std::format("{} WoW WMO '{}' ({} batches, {} col tris)",
+                    append ? "Appended" : "Loaded",
                     world.name, world.chunks.size(), m_collision.triangleCount());
             } else if (ext == ".adt") {
                 const auto world = vge::loadWowAdt(*m_assets, m_collision, path);
-                replaceWorldEntity(world);
-                m_statusMsg = std::format("Loaded WoW ADT Terrain '{}' ({} collision tris)",
+                replaceWorldEntity(world, append);
+                m_statusMsg = std::format("{} WoW ADT '{}' ({} col tris)",
+                    append ? "Appended" : "Loaded",
                     world.name, m_collision.triangleCount());
             } else if (ext == ".gltf" || ext == ".glb") {
                 const auto gltf = m_assets->loadGltf(path, &m_collision);
-                if (m_scene.isValid(m_activeWorldRoot)) {
-                    m_scene.destroyEntity(m_activeWorldRoot);
+                if (!append) {
+                    for (const auto e : m_worldRoots) {
+                        if (m_scene.isValid(e)) m_scene.destroyEntity(e);
+                    }
+                    m_worldRoots.clear();
+                    m_worldName = gltf.name;
+                } else {
+                    m_worldName += " + " + gltf.name;
                 }
-                m_activeWorldRoot = m_scene.spawnGltf(gltf, {0.0f, 0.0f, 0.0f}, 1.0f);
+                m_worldRoots.push_back(m_scene.spawnGltf(gltf, {0.0f, 0.0f, 0.0f}, 1.0f));
                 m_worldBounds = m_collision.bounds();
-                m_worldName = gltf.name;
                 const vge::Vec3 c = m_worldBounds.center();
-                m_player.teleportToGround(m_collision, c.x, c.z, m_worldBounds.max.y + 10.0f);
-                syncPlayerEntityTransform();
-                m_statusMsg = std::format("Loaded glTF World '{}' ({} collision tris)",
+                if (!append) {
+                    m_player.position = m_collision.findSafeSpawnPoint({c.x, c.z});
+                    m_player.verticalVelocity = 0.0f;
+                    m_player.grounded = true;
+                    syncPlayerEntityTransform();
+                }
+                m_statusMsg = std::format("{} glTF World '{}' ({} col tris)",
+                    append ? "Appended" : "Loaded",
                     gltf.name, m_collision.triangleCount());
             } else {
                 m_statusMsg = std::format("Unsupported world file: {}", ext);
@@ -528,7 +634,8 @@ private:
                 }
             }
 
-            if (m_cameraMode == CameraMode::WowPlayCharacter) {
+            // Update Camera + Character Controller
+        if (m_cameraMode == CameraMode::WowPlayCharacter) {
                 ui::textMuted("WASD: Move | Q/E: Strafe | Space: Jump | F: Attack");
                 ui::textMuted("Right-Drag: Turn & Steer | Left-Drag: Orbit | Wheel: Zoom");
             } else if (m_cameraMode == CameraMode::FreeFlyWorld) {
@@ -557,18 +664,29 @@ private:
                 if (ui::button("Studio Floor")) {
                     loadStudioFloor();
                 }
-                if (ui::button("Teleport Player to World Center")) {
-                    const vge::Vec3 c = m_worldBounds.center();
-                    m_player.teleportToGround(m_collision, c.x, c.z, m_worldBounds.max.y + 15.0f);
-                    syncPlayerEntityTransform();
+                ui::checkbox("Append to Current World (Terrain + WMO)", &m_appendWorldMode);
+                if (ui::button("Add Walkable Ground Plane")) {
+                    addOrUpdateGroundPlane(m_customGroundY);
+                }
+                ui::sliderFloat("Ground Y", &m_customGroundY, m_worldBounds.min.y - 20.0f, m_worldBounds.max.y + 10.0f);
+                if (ui::button("Drop Player Under Cam [G]")) {
+                    dropPlayerUnderCamera();
                 }
                 ui::sameLine();
-                if (ui::button("Focus Fly Cam")) {
+                if (ui::button("Safe Spawn")) {
                     const vge::Vec3 c = m_worldBounds.center();
-                    const float h = std::max(15.0f, (m_worldBounds.max.y - m_worldBounds.min.y) * 0.8f);
-                    m_flyPos = {c.x, m_worldBounds.min.y + h, c.z + 30.0f};
+                    m_player.position = m_collision.findSafeSpawnPoint({c.x, c.z});
+                    m_player.verticalVelocity = 0.0f;
+                    m_player.grounded = true;
+                    syncPlayerEntityTransform();
+                }
+                if (ui::button("Focus Fly Cam Over World")) {
+                    const vge::Vec3 c = m_worldBounds.center();
+                    const float h = std::max(25.0f, (m_worldBounds.max.y - m_worldBounds.min.y) * 0.9f);
+                    m_flyPos = {c.x, m_worldBounds.min.y + h, c.z + 35.0f};
                     m_flyYawDeg = 180.0f;
-                    m_flyPitchDeg = -22.0f;
+                    m_flyPitchDeg = -28.0f;
+                    m_cameraMode = CameraMode::FreeFlyWorld;
                 }
             }
 
@@ -722,9 +840,14 @@ private:
     vge::CollisionWorld m_collision{4.0f};
     vge::CharacterController m_player{};
 
-    vge::Entity m_activeWorldRoot = vge::kNullEntity;
+    std::vector<vge::Entity> m_worldRoots;
+    vge::Entity m_customGroundEntity = vge::kNullEntity;
     vge::Entity m_activeCharRoot = vge::kNullEntity;
     vge::AABB m_worldBounds{};
+    vge::Vec3 m_worldAppliedOffset{0.0f, 0.0f, 0.0f};
+    bool m_hasWorldOffset = false;
+    bool m_appendWorldMode = false;
+    float m_customGroundY = 0.0f;
     std::string m_worldName = "None";
 
     CameraMode m_cameraMode = CameraMode::WowPlayCharacter;
@@ -743,6 +866,7 @@ private:
     double m_lastMouseY = 0.0;
     bool m_prevSpaceDown = false;
     bool m_prevFDown = false;
+    bool m_prevGDown = false;
     bool m_prevTabDown = false;
 
     std::string m_worldPathInput;

@@ -85,7 +85,49 @@ int main() {
         std::println("[PASS] Verified wow.export two-node (bone_*_p -> bone_*) bind pose == Identity");
     }
 
-    // 4. Verify WoW animation & geoset naming lookup
+    // 4. Verify CollisionWorld + CharacterController (walking, stair climbing, jumping & landing)
+    {
+        vge::CollisionWorld col(4.0f);
+        // Ground at y=0 covering [-10, 10]
+        col.addTriangle({-10, 0, 10}, {10, 0, 10}, {10, 0, -10});
+        col.addTriangle({-10, 0, 10}, {10, 0, -10}, {-10, 0, -10});
+        // Stair platform at y=0.35 for z in [2, 6]
+        col.addTriangle({-4, 0.35f, 6}, {4, 0.35f, 6}, {4, 0.35f, 2});
+        col.addTriangle({-4, 0.35f, 6}, {4, 0.35f, 2}, {-4, 0.35f, 2});
+
+        vge::CharacterController cc;
+        cc.teleportToGround(col, 0.0f, 0.0f);
+        if (std::abs(cc.position.y) > 1e-4f || !cc.grounded) {
+            std::println(std::cerr, "FAIL: Character failed to spawn on ground");
+            return 1;
+        }
+
+        // Run forward (+Z) up onto the 0.35m stair platform
+        vge::CharacterControllerInput runIn{.forward = true};
+        for (int i = 0; i < 40; ++i) cc.update(0.016f, runIn, col);
+        if (cc.position.z < 2.2f || std::abs(cc.position.y - 0.35f) > 0.05f || !cc.grounded) {
+            std::println(std::cerr, "FAIL: Character failed to climb 0.35m stair (pos={:.2f}, {:.2f}, {:.2f})",
+                cc.position.x, cc.position.y, cc.position.z);
+            return 1;
+        }
+
+        // Jump up and verify airtime -> landing back on stair at y=0.35
+        vge::CharacterControllerInput jumpIn{.jumpPressed = true};
+        cc.update(0.016f, jumpIn, col);
+        if (cc.grounded || cc.state != vge::CharacterLocomotionState::Jump) {
+            std::println(std::cerr, "FAIL: Character jump did not leave ground");
+            return 1;
+        }
+        vge::CharacterControllerInput idleIn{};
+        for (int i = 0; i < 90; ++i) cc.update(0.016f, idleIn, col);
+        if (!cc.grounded || std::abs(cc.position.y - 0.35f) > 0.05f) {
+            std::println(std::cerr, "FAIL: Character did not land back on stair (y={:.2f})", cc.position.y);
+            return 1;
+        }
+        std::println("[PASS] Verified CollisionWorld + WoW CharacterController (run, stair climb, jump & landing)");
+    }
+
+    // 5. Verify WoW animation & geoset naming lookup
     if (vge::wowAnimationName(17) != "Attack1H [17]" || vge::wowGeosetGroupName(1501) != "15 Cloak / Cape") {
         std::println(std::cerr, "FAIL: WoW metadata lookup mismatch");
         return 1;

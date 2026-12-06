@@ -25,6 +25,7 @@ struct WorldLightSpawn {
 struct WorldSceneAsset {
     std::string name;
     AABB bounds{};
+    Vec3 appliedOffset{0.0f, 0.0f, 0.0f}; // Shared recenter offset so appended tiles/WMOs align cleanly
     Vec3 suggestedSpawn{0.0f, 0.5f, 4.0f};
     std::vector<WorldChunkSpawn> chunks;
     std::vector<WorldLightSpawn> lights;
@@ -134,7 +135,9 @@ inline WorldSceneAsset loadObjWorld(
     AssetManager& assets,
     CollisionWorld& collision,
     const std::filesystem::path& objPath,
-    bool recenterLargeCoords = true
+    bool recenterLargeCoords = true,
+    std::optional<Vec3> fixedOffset = std::nullopt,
+    const Mat4& instanceTransform = Mat4::identity()
 ) {
     namespace fs = std::filesystem;
 
@@ -310,12 +313,22 @@ inline WorldSceneAsset loadObjWorld(
 
     // Recenter large world coordinates (e.g., Stormwind tiles at x=-8900) near (0, 0, 0)
     Vec3 offset{0.0f, 0.0f, 0.0f};
-    if (recenterLargeCoords && !positions.empty()) {
+    if (fixedOffset.has_value()) {
+        offset = *fixedOffset;
+    } else if (recenterLargeCoords && !positions.empty()) {
         const Vec3 c = rawBounds.center();
         if (std::abs(c.x) > 50.0f || std::abs(c.z) > 50.0f || std::abs(rawBounds.min.y) > 50.0f) {
             offset = {-c.x, -rawBounds.min.y, -c.z};
         }
     }
+
+    auto applyXform = [&](const Vec3& p) noexcept -> Vec3 {
+        return {
+            instanceTransform.at(0, 0) * p.x + instanceTransform.at(1, 0) * p.y + instanceTransform.at(2, 0) * p.z + instanceTransform.at(3, 0) + offset.x,
+            instanceTransform.at(0, 1) * p.x + instanceTransform.at(1, 1) * p.y + instanceTransform.at(2, 1) * p.z + instanceTransform.at(3, 1) + offset.y,
+            instanceTransform.at(0, 2) * p.x + instanceTransform.at(1, 2) * p.y + instanceTransform.at(2, 2) * p.z + instanceTransform.at(3, 2) + offset.z,
+        };
+    };
 
     MaterialId defaultMat = assets.createMaterial(
         objPath.stem().string() + "_Default",
@@ -324,6 +337,7 @@ inline WorldSceneAsset loadObjWorld(
 
     WorldSceneAsset world;
     world.name = objPath.stem().string();
+    world.appliedOffset = offset;
     std::size_t totalTris = 0;
 
     for (const auto& matName : batchOrder) {
@@ -331,7 +345,7 @@ inline WorldSceneAsset loadObjWorld(
         if (b.indices.size() < 3) continue;
 
         for (auto& v : b.verts) {
-            v.pos += offset;
+            v.pos = applyXform(v.pos);
             world.bounds.expand(v.pos);
         }
         world_detail::computeNormalsIfMissing(b.verts, b.indices);
@@ -348,9 +362,58 @@ inline WorldSceneAsset loadObjWorld(
         });
     }
 
+    // Automatically parse companion wow.export `*_ModelPlacementInformation.csv` if present alongside an ADT map OBJ!
+    if (!fixedOffset.has_value()) {
+        const fs::path csvPath = baseDir / (objPath.stem().string() + "_ModelPlacementInformation.csv");
+        if (fs::exists(csvPath)) {
+            std::ifstream csv(csvPath);
+            std::string csvLine;
+            std::getline(csv, csvLine); // Skip header: ModelFile;PositionX;PositionY;PositionZ;RotationX;RotationY;RotationZ;ScaleFactor...
+            std::uint32_t placedProps = 0;
+            constexpr std::uint32_t kMaxAutoProps = 80; // Cap per tile to keep load times snappy
+            while (placedProps < kMaxAutoProps && std::getline(csv, csvLine)) {
+                if (csvLine.empty()) continue;
+                std::vector<std::string> cols;
+                std::stringstream ss(csvLine);
+                std::string cell;
+                while (std::getline(ss, cell, ';')) cols.push_back(world_detail::trimWs(cell));
+                if (cols.size() < 8) continue;
+
+                std::string relModel = cols[0];
+                std::ranges::replace(relModel, '\\', '/');
+                fs::path propPath = baseDir / relModel;
+                if (!fs::exists(propPath)) continue;
+                if (propPath.extension() != ".obj") continue;
+
+                try {
+                    const float px = std::stof(cols[1]);
+                    const float py = std::stof(cols[2]);
+                    const float pz = std::stof(cols[3]);
+                    const float rx = std::stof(cols[4]);
+                    const float ry = std::stof(cols[5]);
+                    const float rz = std::stof(cols[6]);
+                    const float sc = std::max(0.01f, std::stof(cols[7]));
+
+                    const Mat4 propMat = Mat4::translate({px, py, pz})
+                                       * Mat4::rotateEulerXYZ({rx, ry, rz})
+                                       * Mat4::scale({sc, sc, sc});
+                    auto subWorld = loadObjWorld(assets, collision, propPath, false, offset, propMat);
+                    for (auto& ch : subWorld.chunks) {
+                        world.chunks.push_back(std::move(ch));
+                    }
+                    world.bounds.expand(subWorld.bounds.min);
+                    world.bounds.expand(subWorld.bounds.max);
+                    ++placedProps;
+                } catch (...) {}
+            }
+            if (placedProps > 0) {
+                std::println("[VGE World] Auto-placed {} WMO/M2 models from {}", placedProps, csvPath.filename().string());
+            }
+        }
+    }
+
     const Vec3 ctr = world.bounds.center();
-    const auto hit = collision.sampleGroundHeight(ctr.x, ctr.z, world.bounds.max.y + 5.0f, 400.0f);
-    world.suggestedSpawn = {ctr.x, hit.hit ? hit.y + 0.1f : (world.bounds.min.y + 1.0f), ctr.z};
+    world.suggestedSpawn = collision.findSafeSpawnPoint({ctr.x, ctr.z});
 
     std::println("[VGE World] Loaded OBJ '{}' ({} material batches, {} triangles, bounds {:.1f}x{:.1f}x{:.1f}m)",
         world.name, world.chunks.size(), totalTris,
@@ -584,8 +647,7 @@ inline WorldSceneAsset loadWowWmo(
     }
 
     const Vec3 ctr = world.bounds.center();
-    const auto hit = collision.sampleGroundHeight(ctr.x, ctr.z, world.bounds.max.y + 5.0f, 400.0f);
-    world.suggestedSpawn = {ctr.x, hit.hit ? hit.y + 0.1f : 1.0f, ctr.z};
+    world.suggestedSpawn = collision.findSafeSpawnPoint({ctr.x, ctr.z});
 
     std::println("[VGE World] Loaded WoW WMO '{}' ({} groups -> {} batches, {} triangles)",
         world.name, groupFiles.size(), world.chunks.size(), totalTris);
@@ -777,8 +839,7 @@ inline WorldSceneAsset loadWowAdt(
     const MeshId meshId = assets.createMesh(world.name + "_Terrain", std::move(allVerts), allIndices);
     world.chunks.push_back({world.name + "_ADT", meshId, terrainMat, true});
 
-    const auto hit = collision.sampleGroundHeight(0.0f, 0.0f, world.bounds.max.y + 5.0f, 400.0f);
-    world.suggestedSpawn = {0.0f, hit.hit ? hit.y + 0.1f : 2.0f, 0.0f};
+    world.suggestedSpawn = collision.findSafeSpawnPoint({0.0f, 0.0f});
 
     std::println("[VGE World] Loaded WoW ADT '{}' ({} MCNK chunks, {} triangles)",
         world.name, chunkCount, allIndices.size() / 3);
@@ -932,7 +993,7 @@ inline WorldSceneAsset buildStormwindPlazaDemo(AssetManager& assets, CollisionWo
     commitBuilder("SW_Fountain_Water", water, waterMat, false);
     commitBuilder("SW_Royal_Banners", banners, bannerMat, true);
 
-    world.suggestedSpawn = {0.0f, 0.0f, 8.0f};
+    world.suggestedSpawn = collision.findSafeSpawnPoint({0.0f, 8.0f});
     std::println("[VGE World] Built playable Stormwind Plaza Demo ({} chunks, {} collision tris)",
         world.chunks.size(), collision.triangleCount());
     return world;

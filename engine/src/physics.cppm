@@ -29,8 +29,11 @@ public:
 
     void clear() {
         m_triangles.clear();
+        m_largeTriangles.clear();
         m_grid.clear();
         m_bounds = AABB{};
+        m_safeSpawn = {0.0f, 0.0f, 0.0f};
+        m_hasSafeSpawn = false;
     }
 
     std::size_t triangleCount() const noexcept { return m_triangles.size(); }
@@ -100,6 +103,72 @@ public:
                 addTriangle(xform(positions[i0]), xform(positions[i1]), xform(positions[i2]));
             }
         }
+    }
+
+    // Finds a guaranteed walkable spawn point near `preferredXZ` (spiral search + walkable triangle fallback)
+    Vec3 findSafeSpawnPoint(Vec2 preferredXZ = {0.0f, 0.0f}) {
+        if (m_triangles.empty()) {
+            m_safeSpawn = {preferredXZ.x, 0.0f, preferredXZ.y};
+            m_hasSafeSpawn = true;
+            return m_safeSpawn;
+        }
+
+        const float spanX = std::max(1.0f, m_bounds.max.x - m_bounds.min.x);
+        const float spanY = std::max(1.0f, m_bounds.max.y - m_bounds.min.y);
+        const float spanZ = std::max(1.0f, m_bounds.max.z - m_bounds.min.z);
+        const float maxRadius = std::max(spanX, spanZ) * 0.55f;
+        const float probeTop = m_bounds.max.y + 50.0f;
+        const float maxDrop = spanY + 120.0f;
+
+        // 1. Try preferredXZ directly first
+        if (const auto h = sampleGroundHeight(preferredXZ.x, preferredXZ.y, probeTop, maxDrop, 0.60f); h.hit) {
+            m_safeSpawn = {preferredXZ.x, h.y, preferredXZ.y};
+            m_hasSafeSpawn = true;
+            return m_safeSpawn;
+        }
+
+        // 2. Concentric spiral search outward from preferredXZ
+        for (float r = 2.0f; r <= maxRadius; r = (r < 20.0f ? r + 3.0f : r * 1.35f)) {
+            constexpr int kAngles = 16;
+            for (int a = 0; a < kAngles; ++a) {
+                const float ang = (2.0f * kPi * static_cast<float>(a)) / static_cast<float>(kAngles);
+                const float sx = preferredXZ.x + std::cos(ang) * r;
+                const float sz = preferredXZ.y + std::sin(ang) * r;
+                if (const auto h = sampleGroundHeight(sx, sz, probeTop, maxDrop, 0.60f); h.hit) {
+                    m_safeSpawn = {sx, h.y, sz};
+                    m_hasSafeSpawn = true;
+                    return m_safeSpawn;
+                }
+            }
+        }
+
+        // 3. Guaranteed fallback: pick the walkable floor triangle closest to preferredXZ
+        float bestDistSq = std::numeric_limits<float>::max();
+        Vec3 bestPos{preferredXZ.x, m_bounds.max.y, preferredXZ.y};
+        bool foundAny = false;
+        for (const auto& tri : m_triangles) {
+            if (tri.normal.y < 0.55f) continue;
+            const Vec3 c = (tri.a + tri.b + tri.c) * (1.0f / 3.0f);
+            const float dx = c.x - preferredXZ.x;
+            const float dz = c.z - preferredXZ.y;
+            const float d2 = dx * dx + dz * dz;
+            if (d2 < bestDistSq) {
+                bestDistSq = d2;
+                bestPos = {c.x, c.y + 0.05f, c.z};
+                foundAny = true;
+            }
+        }
+        if (!foundAny) {
+            const auto& tri = m_triangles.front();
+            bestPos = (tri.a + tri.b + tri.c) * (1.0f / 3.0f);
+        }
+        m_safeSpawn = bestPos;
+        m_hasSafeSpawn = true;
+        return m_safeSpawn;
+    }
+
+    Vec3 safeSpawnPoint() const noexcept {
+        return m_hasSafeSpawn ? m_safeSpawn : Vec3{0.0f, 0.0f, 0.0f};
     }
 
     // Finds the highest walkable floor triangle at (x, z) below `probeTopY`
@@ -246,6 +315,8 @@ private:
     std::vector<std::uint32_t> m_largeTriangles;
     std::unordered_map<std::int64_t, std::vector<std::uint32_t>> m_grid;
     AABB m_bounds{};
+    Vec3 m_safeSpawn{0.0f, 0.0f, 0.0f};
+    bool m_hasSafeSpawn = false;
 };
 
 // WoW-style Third-Person Character Locomotion & Animation State
@@ -290,9 +361,14 @@ struct CharacterController {
     float attackTimer = 0.0f;
     CharacterLocomotionState state = CharacterLocomotionState::Idle;
 
-    void teleportToGround(const CollisionWorld& world, float x, float z, float searchFromY = 120.0f) {
-        const auto hit = world.sampleGroundHeight(x, z, searchFromY, 400.0f);
-        position = {x, hit.hit ? hit.y : 0.0f, z};
+    void teleportToGround(const CollisionWorld& world, float x, float z, float searchFromY = 500.0f) {
+        const float maxDrop = std::max(600.0f, (world.bounds().max.y - world.bounds().min.y) + 200.0f);
+        const auto hit = world.sampleGroundHeight(x, z, searchFromY, maxDrop);
+        if (hit.hit) {
+            position = {x, hit.y, z};
+        } else {
+            position = world.safeSpawnPoint();
+        }
         verticalVelocity = 0.0f;
         grounded = true;
     }
@@ -360,8 +436,10 @@ struct CharacterController {
             position.y = nextY;
             grounded = false;
             // Safety floor catch if walking off the edge of a tile
-            if (position.y < world.bounds().min.y - 35.0f) {
-                teleportToGround(world, 0.0f, 0.0f, world.bounds().max.y + 20.0f);
+            if (position.y < world.bounds().min.y - 25.0f) {
+                position = world.safeSpawnPoint();
+                verticalVelocity = 0.0f;
+                grounded = true;
             }
         }
 
