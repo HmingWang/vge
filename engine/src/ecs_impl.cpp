@@ -10,6 +10,7 @@ import :skeleton;
 import :asset;
 import :wow_m2;
 import :wow_world;
+import :jolt;
 import :ecs;
 
 namespace vge {
@@ -163,6 +164,28 @@ SpinComponent* Scene::tryGetSpin(Entity e) {
 }
 const SpinComponent* Scene::tryGetSpin(Entity e) const {
     return isValid(e) ? m_impl->registry.try_get<SpinComponent>(toEntt(e)) : nullptr;
+}
+
+RigidBodyComponent& Scene::addRigidBody(Entity e, const RigidBodyComponent& comp) {
+    return m_impl->registry.emplace_or_replace<RigidBodyComponent>(toEntt(e), comp);
+}
+RigidBodyComponent* Scene::tryGetRigidBody(Entity e) {
+    return isValid(e) ? m_impl->registry.try_get<RigidBodyComponent>(toEntt(e)) : nullptr;
+}
+const RigidBodyComponent* Scene::tryGetRigidBody(Entity e) const {
+    return isValid(e) ? m_impl->registry.try_get<RigidBodyComponent>(toEntt(e)) : nullptr;
+}
+
+void Scene::syncRigidBodiesFromPhysics(const PhysicsWorld& physics) {
+    auto view = m_impl->registry.view<TransformComponent, RigidBodyComponent>();
+    for (auto [ent, tr, rb] : view.each()) {
+        if (!rb.isDynamic || rb.bodyId == kInvalidPhysicsBody) continue;
+        Vec3 pos, rotDeg;
+        if (physics.getBodyTransform(rb.bodyId, pos, rotDeg)) {
+            tr.position = pos;
+            tr.rotationDeg = rotDeg;
+        }
+    }
 }
 
 void Scene::forEachRenderable(const std::function<void(Entity, const Mat4&, const MeshRendererComponent&)>& fn) const {

@@ -37,6 +37,7 @@ public:
     }
 
     std::size_t triangleCount() const noexcept { return m_triangles.size(); }
+    const std::vector<CollisionTriangle>& triangles() const noexcept { return m_triangles; }
     const AABB& bounds() const noexcept { return m_bounds; }
 
     void addTriangle(const Vec3& a, const Vec3& b, const Vec3& c) {

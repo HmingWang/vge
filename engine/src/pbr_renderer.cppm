@@ -15,12 +15,14 @@ import :render_graph;
 import :asset;
 import :ecs;
 import :imgui;
+import :vfx;
 
 export namespace vge {
 
 inline constexpr std::uint32_t kMaxPointLights = 8;
 inline constexpr std::uint32_t kShadowMapSize = 2048;
 inline constexpr std::uint32_t kMaxBoneMatrices = 4096;
+inline constexpr std::uint32_t kMaxVfxVertices = 32768;
 
 struct PbrRenderSettings {
     float exposure = 1.10f;
@@ -89,12 +91,17 @@ public:
         const FrameContext& frame,
         const Scene& scene,
         const CameraData& camera,
-        const ImGuiLayer* imguiLayer = nullptr
+        const ImGuiLayer* imguiLayer = nullptr,
+        std::span<const VfxVertex> vfxVertices = {}
     ) {
         const Mat4 lightSpace = computeSunLightSpaceMatrix();
         extractFrustumPlanes(camera.proj * camera.view);
         updateSceneUbo(frame.frameIndex, scene, camera, lightSpace);
         uploadBonePalettes(frame.frameIndex, scene);
+        m_lastVfxVertexCount = static_cast<std::uint32_t>(std::min<std::size_t>(vfxVertices.size(), kMaxVfxVertices));
+        if (m_lastVfxVertexCount > 0) {
+            m_vfxBuffers[frame.frameIndex].writeSpan(vfxVertices.first(m_lastVfxVertexCount));
+        }
 
         // Build declarative Render Graph for this frame
         m_renderGraph.clear();
@@ -256,10 +263,18 @@ private:
         m_sceneSets = m_descriptorPool.allocateMany(*m_sceneLayout, kMaxFramesInFlight);
         m_sceneUbos.reserve(kMaxFramesInFlight);
         m_boneBuffers.reserve(kMaxFramesInFlight);
+        m_vfxBuffers.reserve(kMaxFramesInFlight);
         const std::vector<Mat4> identityBones(kMaxBoneMatrices, Mat4::identity());
         for (std::uint32_t i = 0; i < kMaxFramesInFlight; ++i) {
             m_sceneUbos.push_back(Buffer::createUniformBuffer(*m_allocator, sizeof(GpuSceneUBO)));
             m_boneBuffers.push_back(Buffer::createStorageBuffer(*m_allocator, sizeof(Mat4) * kMaxBoneMatrices, true));
+            m_vfxBuffers.push_back(Buffer(
+                *m_allocator,
+                sizeof(VfxVertex) * kMaxVfxVertices,
+                vk::BufferUsageFlagBits::eVertexBuffer,
+                MemoryUsage::CpuToGpu,
+                true
+            ));
             m_boneBuffers[i].writeSpan<Mat4>(identityBones);
             DescriptorWriter{}
                 .writeBuffer(0, m_sceneUbos[i])
@@ -284,6 +299,8 @@ private:
         auto pbrFrag    = ShaderModule::fromFile(*m_ctx, shaderDir / "pbr.frag.spv");
         auto toneVert   = ShaderModule::fromFile(*m_ctx, shaderDir / "tonemap.vert.spv");
         auto toneFrag   = ShaderModule::fromFile(*m_ctx, shaderDir / "tonemap.frag.spv");
+        auto vfxVert    = ShaderModule::fromFile(*m_ctx, shaderDir / "vfx.vert.spv");
+        auto vfxFrag    = ShaderModule::fromFile(*m_ctx, shaderDir / "vfx.frag.spv");
 
         // 1. Shadow Map Pipeline (depth-only + GPU skinning via Set 0 BonePalette)
         m_shadowPipeline = GraphicsPipelineBuilder{}
@@ -323,6 +340,18 @@ private:
                 .addPushConstantRange(vk::ShaderStageFlagBits::eVertex, sizeof(MeshPush))
                 .build(*m_ctx);
         }
+
+        // 2c. HDR Additive Combat VFX Pipeline (Weapon Ribbon Trails & Hit Spark Particles)
+        m_vfxPipeline = GraphicsPipelineBuilder{}
+            .setShaders(vfxVert, vfxFrag)
+            .setVertexType<VfxVertex>()
+            .setCullMode(vk::CullModeFlagBits::eNone)
+            .setDepthTest(true, false)
+            .setBlending(BlendMode::Additive)
+            .setColorFormat(m_hdrColor.format())
+            .setDepthFormat(m_swapchain->depthFormat())
+            .setDescriptorSetLayouts({*m_sceneLayout})
+            .build(*m_ctx);
 
         // 3. Fullscreen ToneMap Post-Processing Pipeline (vertex-less fullscreen triangle)
         m_toneMapPipeline = GraphicsPipelineBuilder{}
@@ -569,6 +598,16 @@ private:
             ++m_lastDrawnMeshes;
         });
 
+        // Additive HDR Combat VFX (Weapon Ribbon Trails + Hit Sparks) rendered straight into HDR target!
+        if (m_lastVfxVertexCount > 0) {
+            m_vfxPipeline.bind(cmd);
+            m_vfxPipeline.bindDescriptorSet(cmd, *m_sceneSets[frame.frameIndex], 0);
+            const vk::Buffer vfxBuf = m_vfxBuffers[frame.frameIndex].handle();
+            const vk::DeviceSize zeroOffset = 0;
+            cmd.bindVertexBuffers(0, vfxBuf, zeroOffset);
+            cmd.draw(m_lastVfxVertexCount, 1, 0, 0);
+        }
+
         cmd.endRendering();
     }
 
@@ -625,12 +664,15 @@ private:
     std::vector<vk::raii::DescriptorSet> m_sceneSets;
     std::vector<Buffer> m_sceneUbos;
     std::vector<Buffer> m_boneBuffers;
+    std::vector<Buffer> m_vfxBuffers;
+    std::uint32_t m_lastVfxVertexCount = 0;
     std::unordered_map<std::uint32_t, std::pair<std::uint32_t, std::uint32_t>> m_entityBoneSlices;
     vk::raii::DescriptorSet m_postSet{nullptr};
 
     Pipeline m_shadowPipeline;
     Pipeline m_pbrPipeline;
     Pipeline m_pbrWireframePipeline;
+    Pipeline m_vfxPipeline;
     Pipeline m_toneMapPipeline;
     bool m_supportsWireframe = false;
 

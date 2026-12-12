@@ -24,6 +24,8 @@ vge_add_shaders(vge_sandbox_shaders "${SANDBOX_SHADER_OUT_DIR}"
     "${CMAKE_CURRENT_SOURCE_DIR}/shaders/pbr.frag"
     "${CMAKE_CURRENT_SOURCE_DIR}/shaders/tonemap.vert"
     "${CMAKE_CURRENT_SOURCE_DIR}/shaders/tonemap.frag"
+    "${CMAKE_CURRENT_SOURCE_DIR}/shaders/vfx.vert"
+    "${CMAKE_CURRENT_SOURCE_DIR}/shaders/vfx.frag"
 )
 
 add_custom_target(vge_sandbox_assets ALL

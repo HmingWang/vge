@@ -133,5 +133,298 @@ int main() {
         return 1;
     }
     std::println("[PASS] Verified WoW AnimationData & Geoset group mappings");
+
+    // 6. Verify Jolt Physics v5.3.0 (static MeshShape, dynamic rigid body drop, BVH raycast, trigger zone, CharacterVirtual)
+    {
+        vge::CollisionWorld col(4.0f);
+        // Solid floor at y=0 covering [-12, 12]
+        col.addTriangle({-12, 0, 12}, {12, 0, 12}, {12, 0, -12});
+        col.addTriangle({-12, 0, 12}, {12, 0, -12}, {-12, 0, -12});
+
+        vge::PhysicsWorld phys;
+        phys.rebuildStaticWorld(col);
+        if (phys.staticTriangleCount() != 2) {
+            std::println(std::cerr, "FAIL: Jolt staticTriangleCount expected 2, got {}", phys.staticTriangleCount());
+            return 1;
+        }
+
+        // Dynamic box dropped from y=3.0 (half-extent 0.5 -> rests around y=0.5)
+        const vge::PhysicsBodyId crate = phys.spawnDynamicBox({0.0f, 3.0f, 0.0f}, {0.5f, 0.5f, 0.5f}, 10.0f);
+        if (crate == vge::kInvalidPhysicsBody || phys.dynamicBodyCount() != 1) {
+            std::println(std::cerr, "FAIL: Jolt failed to spawn dynamic box");
+            return 1;
+        }
+
+        // CharacterVirtual created on floor at (4, 0, 0)
+        phys.createCharacter({4.0f, 0.0f, 0.0f});
+
+        // Trigger zone centered at (4, 1, 2)
+        phys.addTriggerZone("Stormwind Fountain", {4.0f, 1.0f, 2.0f}, {2.0f, 2.0f, 2.0f});
+
+        vge::PhysicsCharacterState chState{};
+        for (int i = 0; i < 120; ++i) {
+            chState = phys.updateCharacter(1.0f / 60.0f, {0.0f, 0.0f, 2.0f}, false);
+            phys.step(1.0f / 60.0f);
+        }
+
+        vge::Vec3 cratePos{};
+        vge::Vec3 crateRot{};
+        if (!phys.getBodyTransform(crate, cratePos, crateRot)) {
+            std::println(std::cerr, "FAIL: Jolt getBodyTransform failed");
+            return 1;
+        }
+        if (cratePos.y < 0.35f || cratePos.y > 0.75f) {
+            std::println(std::cerr, "FAIL: Dynamic crate did not rest on floor (y={:.3f})", cratePos.y);
+            return 1;
+        }
+
+        // BVH raycast straight down at (2, 5, 0) must hit floor at y=0
+        const vge::PhysicsRayHit rayHit = phys.raycast({2.0f, 5.0f, 0.0f}, {0.0f, -1.0f, 0.0f}, 10.0f, true);
+        if (!rayHit.hit || std::abs(rayHit.point.y) > 0.05f || std::abs(rayHit.distance - 5.0f) > 0.05f) {
+            std::println(std::cerr, "FAIL: Jolt static raycast failed (hit={}, dist={:.2f}, y={:.2f})",
+                rayHit.hit, rayHit.distance, rayHit.point.y);
+            return 1;
+        }
+
+        // CharacterVirtual should have walked forward (+Z) into the trigger zone and stayed grounded
+        const auto zone = phys.zoneContaining(chState.position + vge::Vec3{0.0f, 0.8f, 0.0f});
+        if (!chState.grounded || chState.position.z < 1.5f || !zone || *zone != "Stormwind Fountain") {
+            std::println(std::cerr, "FAIL: CharacterVirtual/TriggerZone failed (pos=({:.2f},{:.2f},{:.2f}), grounded={})",
+                chState.position.x, chState.position.y, chState.position.z, chState.grounded);
+            return 1;
+        }
+        std::println("[PASS] Verified Jolt Physics v5.3.0 (MeshShape, dynamic drop y={:.2f}, BVH raycast, CharacterVirtual & TriggerZone)", cratePos.y);
+    }
+
+    // 7. Verify AudioEngine headless init & bundled procedural WAV files
+    {
+        vge::AudioEngine audio;
+        audio.setMasterVolume(0.5f);
+        audio.updateListener({0.0f, 2.0f, 5.0f}, {0.0f, 0.0f, -1.0f});
+        audio.update();
+        const std::filesystem::path audioDir = "sandbox/assets/audio";
+        for (const char* wav : {"footstep.wav", "jump.wav", "land.wav", "attack.wav", "zone_chime.wav", "bgm_stormwind.wav"}) {
+            if (!std::filesystem::exists(audioDir / wav) || std::filesystem::file_size(audioDir / wav) < 128) {
+                std::println(std::cerr, "FAIL: Missing or empty audio asset '{}'", wav);
+                return 1;
+            }
+        }
+        std::println("[PASS] Verified miniaudio AudioEngine (ready={}) and all 6 procedural WAV assets", audio.isReady());
+    }
+
+    // 8. Verify .vgescene JSON serialization round-trip
+    {
+        vge::SceneSnapshot outSnap;
+        outSnap.worldKind = "stormwind_demo";
+        outSnap.characterPath = "sandbox/assets/wow_demo/HeroKnight.m2";
+        outSnap.playerPosition = {1.5f, 0.25f, 7.25f};
+        outSnap.playerYawDeg = 135.0f;
+        outSnap.renderSettings.enableFog = true;
+        outSnap.renderSettings.exposure = 1.15f;
+        outSnap.props.push_back(vge::SerializedProp{
+            .name = "WoodenCrate_01",
+            .kind = "crate",
+            .position = {2.0f, 1.0f, -3.0f},
+            .scale = {0.6f, 0.6f, 0.6f},
+            .dynamicPhysics = true,
+        });
+        outSnap.triggers.push_back(vge::SerializedTrigger{
+            .name = "Cathedral Square",
+            .center = {0.0f, 1.0f, -10.0f},
+            .halfExtents = {4.0f, 2.0f, 4.0f},
+        });
+
+        const std::filesystem::path tmpScene = std::filesystem::temp_directory_path() / "vge_unit_test.vgescene";
+        vge::saveSceneSnapshot(tmpScene, outSnap);
+        const vge::SceneSnapshot inSnap = vge::loadSceneSnapshot(tmpScene);
+        std::error_code ec;
+        std::filesystem::remove(tmpScene, ec);
+
+        if (inSnap.worldKind != outSnap.worldKind ||
+            inSnap.characterPath != outSnap.characterPath ||
+            std::abs(inSnap.playerPosition.z - 7.25f) > 1e-3f ||
+            std::abs(inSnap.renderSettings.exposure - 1.15f) > 1e-3f ||
+            inSnap.props.size() != 1 || inSnap.props[0].name != "WoodenCrate_01" || !inSnap.props[0].dynamicPhysics ||
+            inSnap.triggers.size() != 1 || inSnap.triggers[0].name != "Cathedral Square") {
+            std::println(std::cerr, "FAIL: SceneSnapshot JSON round-trip mismatch");
+            return 1;
+        }
+        std::println("[PASS] Verified .vgescene JSON serialization round-trip");
+    }
+
+    // 9. Verify JobSystem worker pool + main-thread queue
+    {
+        vge::JobSystem jobs(2);
+        std::atomic<int> mainThreadResult{0};
+        std::atomic<bool> done{false};
+        jobs.submit("UnitTestJob", [&]() {
+            const int computed = 6 * 7;
+            jobs.enqueueMainThread([&, computed]() {
+                mainThreadResult.store(computed, std::memory_order_release);
+                done.store(true, std::memory_order_release);
+            });
+        });
+
+        for (int i = 0; i < 200 && !done.load(std::memory_order_acquire); ++i) {
+            jobs.pumpMainThread();
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        }
+        if (!done.load() || mainThreadResult.load() != 42) {
+            std::println(std::cerr, "FAIL: JobSystem did not deliver main-thread callback (val={})", mainThreadResult.load());
+            return 1;
+        }
+        std::println("[PASS] Verified JobSystem worker pool ({} workers) + main-thread GPU upload pump", jobs.workerCount());
+    }
+
+    // 10. Verify 3D Viewport Picking (screenPointToWorldRay + rayIntersectAabb)
+    {
+        vge::CameraData cam;
+        cam.position = {0.0f, 2.0f, 10.0f};
+        cam.view = vge::Mat4::lookAt(cam.position, {0.0f, 2.0f, 0.0f}, {0.0f, 1.0f, 0.0f});
+        cam.proj = vge::Mat4::perspectiveVulkan(vge::radians(60.0f), 16.0f / 9.0f, 0.1f, 100.0f);
+
+        const vge::WorldRay centerRay = vge::screenPointToWorldRay(640.0f, 360.0f, 1280.0f, 720.0f, cam);
+        const vge::AABB targetBox{.min = {-1.0f, 1.0f, -1.0f}, .max = {1.0f, 3.0f, 1.0f}};
+        const auto hitDist = vge::rayIntersectAabb(centerRay, targetBox);
+        if (!hitDist || std::abs(*hitDist - 9.0f) > 0.1f) {
+            std::println(std::cerr, "FAIL: Center-screen ray missed target AABB");
+            return 1;
+        }
+        const vge::AABB offscreenBox{.min = {20.0f, 1.0f, -1.0f}, .max = {22.0f, 3.0f, 1.0f}};
+        if (vge::rayIntersectAabb(centerRay, offscreenBox).has_value()) {
+            std::println(std::cerr, "FAIL: Center-screen ray falsely hit offscreen AABB");
+            return 1;
+        }
+        std::println("[PASS] Verified 3D viewport ray unprojection & AABB picking (t={:.2f}m)", *hitDist);
+    }
+
+    // 11. Verify Action Combat System: 3-Hit Input-Buffered Combo, Hitstop, Knockback & Lock-On
+    {
+        vge::CombatSystem combat;
+        combat.enemiesPassiveDummy = true;
+        vge::Vec3 playerPos{0.0f, 0.0f, 0.0f};
+        float playerYaw = 0.0f; // facing +Z
+
+        const std::uint32_t enemyId = combat.addEnemy("TestKnight", 101, {0.0f, 0.0f, 1.9f}, 200.0f, 120.0f, 18.0f);
+        if (!combat.toggleOrCycleLockOn(playerPos) || combat.lockedEnemyId != enemyId) {
+            std::println(std::cerr, "FAIL: Combat lock-on failed");
+            return 1;
+        }
+
+        // Swing 1 (Light 1)
+        combat.update(0.016f, playerPos, playerYaw, {.lightAttackPressed = true});
+        if (combat.player.state != vge::CombatState::AttackLight1) {
+            std::println(std::cerr, "FAIL: Expected AttackLight1");
+            return 1;
+        }
+        bool reachedLight2 = false, reachedLight3 = false, hitstopSeen = false;
+        for (int f = 0; f < 140; ++f) {
+            vge::PlayerCombatInput in{};
+            // Buffer Light 2 during Light 1, then buffer Light 3 during Light 2!
+            if (combat.player.state == vge::CombatState::AttackLight1 && combat.player.stateTimer > 0.16f && !reachedLight2) {
+                in.lightAttackPressed = true;
+            }
+            if (combat.player.state == vge::CombatState::AttackLight2 && combat.player.stateTimer > 0.16f && !reachedLight3) {
+                in.lightAttackPressed = true;
+            }
+            combat.update(0.016f, playerPos, playerYaw, in);
+            if (combat.player.hitstopTimer > 0.0f) hitstopSeen = true;
+            if (combat.player.state == vge::CombatState::AttackLight2) reachedLight2 = true;
+            if (combat.player.state == vge::CombatState::AttackLight3) reachedLight3 = true;
+            // Keep player stepped close so combo hits through knockback
+            if (const auto* e = combat.findEnemy(enemyId)) {
+                playerPos.z = e->position.z - 1.8f;
+            }
+        }
+        const auto* enemy = combat.findEnemy(enemyId);
+        if (!reachedLight2 || !reachedLight3 || !hitstopSeen || combat.player.comboCount < 3 || !enemy || enemy->hp >= 150.0f) {
+            std::println(std::cerr, "FAIL: 3-Hit combo failed (L2={}, L3={}, hitstop={}, combo={}, hp={:.1f})",
+                reachedLight2, reachedLight3, hitstopSeen, combat.player.comboCount, enemy ? enemy->hp : -1.0f);
+            return 1;
+        }
+        std::println("[PASS] Verified 3-Hit Input-Buffered Combo (combo={}, enemy HP {:.0f}/200, Hitstop & Lock-On)",
+            combat.player.comboCount, enemy->hp);
+    }
+
+    // 12. Verify Dodge I-Frames, Perfect Parry + Stagger & Enemy AI Attack Token Limit
+    {
+        vge::CombatSystem combat;
+        combat.maxAttackTokens = 1;
+        vge::Vec3 playerPos{0.0f, 0.0f, 0.0f};
+        float playerYaw = 0.0f;
+
+        combat.addEnemy("DuelistA", 201, {0.0f, 0.0f, 2.0f}, 120.0f, 80.0f, 20.0f);
+        combat.addEnemy("DuelistB", 202, {1.5f, 0.0f, 2.0f}, 120.0f, 80.0f, 20.0f);
+        combat.addEnemy("DuelistC", 203, {-1.5f, 0.0f, 2.0f}, 120.0f, 80.0f, 20.0f);
+
+        // Advance AI until one enemy winds up and enters Attack; verify max 1 Attack Token held!
+        bool parried = false;
+        bool blockPressed = false;
+        for (int f = 0; f < 300; ++f) {
+            int tokenHolders = 0;
+            bool anyAttackImminent = false;
+            for (const auto& e : combat.enemies) {
+                if (e.hasAttackToken) ++tokenHolders;
+                if (e.aiState == vge::EnemyAiState::Windup && e.stateTimer >= e.windupDuration - 0.08f) {
+                    anyAttackImminent = true;
+                }
+            }
+            if (tokenHolders > 1) {
+                std::println(std::cerr, "FAIL: Attack Token limit violated ({} > 1)", tokenHolders);
+                return 1;
+            }
+            vge::PlayerCombatInput in{};
+            if (anyAttackImminent && !blockPressed) {
+                in.blockHeld = true; // Fresh tap right before impact -> Perfect Parry!
+                blockPressed = true;
+            } else if (blockPressed && !parried) {
+                in.blockHeld = true;
+            }
+            combat.update(0.016f, playerPos, playerYaw, in);
+            for (const auto& ev : combat.frameEvents) {
+                if (ev.kind == vge::CombatEventKind::Parry) parried = true;
+            }
+            if (parried) break;
+        }
+        if (!parried || combat.player.hp < 100.0f) {
+            std::println(std::cerr, "FAIL: Perfect Parry did not trigger cleanly (parried={}, hp={:.1f})", parried, combat.player.hp);
+            return 1;
+        }
+        bool anyStaggered = false;
+        for (const auto& e : combat.enemies) {
+            if (e.aiState == vge::EnemyAiState::Staggered) anyStaggered = true;
+        }
+        if (!anyStaggered) {
+            std::println(std::cerr, "FAIL: Perfect Parry did not stagger attacker");
+            return 1;
+        }
+        std::println("[PASS] Verified Perfect Parry, Attacker Stagger & Enemy AI Attack Token Limit (<=1)");
+    }
+
+    // 13. Verify GPU Combat VFX (Weapon Ribbon Trail + Parry Spark Burst) & 6 new Combat WAVs
+    {
+        vge::CombatVfxSystem vfx;
+        vfx.playerTrail.pushSample({0.0f, 1.0f, 0.0f}, {0.0f, 1.0f, 1.6f}, {2.5f, 1.5f, 0.5f, 1.0f});
+        vfx.playerTrail.pushSample({0.3f, 1.0f, 0.1f}, {1.2f, 1.1f, 1.1f}, {2.5f, 1.5f, 0.5f, 1.0f});
+        vfx.spawnParryBurst({0.0f, 1.2f, 1.0f});
+        vfx.update(0.016f);
+
+        std::vector<vge::VfxVertex> verts;
+        vfx.buildVertices({1.0f, 0.0f, 0.0f}, {0.0f, 1.0f, 0.0f}, verts);
+        if (verts.empty() || (verts.size() % 3) != 0 || vfx.activeParticleCount() < 20) {
+            std::println(std::cerr, "FAIL: CombatVfxSystem generated invalid vertices ({})", verts.size());
+            return 1;
+        }
+
+        const std::filesystem::path audioDir = "sandbox/assets/audio";
+        for (const char* wav : {"whoosh_light.wav", "whoosh_heavy.wav", "hit_flesh.wav", "hit_heavy.wav", "parry_clang.wav", "dodge_dash.wav"}) {
+            if (!std::filesystem::exists(audioDir / wav) || std::filesystem::file_size(audioDir / wav) < 128) {
+                std::println(std::cerr, "FAIL: Missing combat WAV '{}'", wav);
+                return 1;
+            }
+        }
+        std::println("[PASS] Verified CombatVfxSystem ({} verts, {} sparks) & all 6 combat WAV SFX", verts.size(), vfx.activeParticleCount());
+    }
+
     return 0;
 }

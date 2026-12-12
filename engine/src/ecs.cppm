@@ -6,6 +6,7 @@ import :skeleton;
 import :asset;
 import :wow_m2;
 import :wow_world;
+import :jolt;
 
 export namespace vge {
 
@@ -95,6 +96,12 @@ struct SpinComponent {
     bool enabled = true;
 };
 
+struct RigidBodyComponent {
+    PhysicsBodyId bodyId = kInvalidPhysicsBody;
+    std::string propKind = "crate"; // "crate" or "sphere" for scene serialization
+    bool isDynamic = true;
+};
+
 // Backed by EnTT (entt::registry) via PIMPL to keep C++23 module builds clean and fast.
 class Scene {
 public:
@@ -140,6 +147,11 @@ public:
     SpinComponent& addSpin(Entity e, const SpinComponent& comp);
     SpinComponent* tryGetSpin(Entity e);
     const SpinComponent* tryGetSpin(Entity e) const;
+
+    RigidBodyComponent& addRigidBody(Entity e, const RigidBodyComponent& comp);
+    RigidBodyComponent* tryGetRigidBody(Entity e);
+    const RigidBodyComponent* tryGetRigidBody(Entity e) const;
+    void syncRigidBodiesFromPhysics(const PhysicsWorld& physics);
 
     // Fast EnTT view iteration helpers
     void forEachRenderable(const std::function<void(Entity, const Mat4&, const MeshRendererComponent&)>& fn) const;

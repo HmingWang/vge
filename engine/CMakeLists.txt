@@ -1,5 +1,9 @@
 add_library(vge STATIC
     src/ecs_impl.cpp
+    src/audio_impl.cpp
+    src/jolt_physics_impl.cpp
+    src/scene_io_impl.cpp
+    src/gizmo_impl.cpp
 )
 
 target_sources(vge
@@ -21,6 +25,11 @@ target_sources(vge
             src/render_graph.cppm
             src/skeleton.cppm
             src/physics.cppm
+            src/jolt_physics.cppm
+            src/combat.cppm
+            src/vfx.cppm
+            src/audio.cppm
+            src/job_system.cppm
             src/wow_blp.cppm
             src/asset.cppm
             src/wow_m2.cppm
@@ -28,6 +37,8 @@ target_sources(vge
             src/ecs.cppm
             src/imgui_layer.cppm
             src/pbr_renderer.cppm
+            src/scene_io.cppm
+            src/gizmo.cppm
             src/app.cppm
 )
 

@@ -19,11 +19,26 @@
 4. **EnTT ECS 与 Dear ImGui 编辑器 UI（`vge:ecs`、`vge:imgui`）**
    - 集成官方 **EnTT (`v3.14.0`)** 驱动 `Scene` 实体与组件（`TagComponent`、`TransformComponent` 父子层级、`MeshRendererComponent`、`AnimatorComponent`、`WowGeosetComponent`、`LightComponent`、`SpinComponent`）。
    - 集成官方 **Dear ImGui (`v1.91.8`)** Vulkan 1.3 Dynamic Rendering 后端，提供纯 C++23 模块化 `vge::ui::*` 控件封装。
-5. **魔兽世界人物模型完整管线（`vge:wow_blp`、`vge:wow_m2`、`vge:skeleton`）**
+5. **魔兽世界人物与场景完整管线（`vge:wow_blp`、`vge:wow_m2`、`vge:wow_world`、`vge:skeleton`）**
    - **原生 `.m2` + `.skin` + `.blp` 支持**：兼容经典/WLK `MD20` 与正式服 `MD21`（含 `SFID` / `TXID` 分块），自动 Z-up → Y-up 坐标转换、int16 压缩四元数解码、纯 C++ BLP2 解码（调色板 / Raw BGRA / DXT1 / DXT3 / DXT5）。
-   - **增强 glTF 2.0 / GLB 骨骼动画导入**：完整支持 `wow.export` / WoW Model Viewer 导出的带蒙皮与动画 `.gltf` / `.glb`。
-   - **GPU 骨骼蒙皮与动作混合**：主 PBR 与 Shadow Map Pass 共享 `BonePalette` SSBO（阴影同步蒙皮），支持 Stand / Walk / Run / Attack 等序列切换与 Cross-Fade 平滑混合。
-   - **Geoset 部位定制与拖放换肤**：支持按魔兽官方 Geoset 分组实时开关发型、护手、靴子、护肩、披风等部位；支持直接从 macOS Finder 拖入 `.m2` / `.gltf` / `.glb` 加载人物，拖入 `.blp` / `.png` 实时替换皮肤纹理。
+   - **增强 glTF 2.0 / GLB 骨骼动画导入**：完整支持 `wow.export` 导出的双节点骨骼（`bone_*_p -> bone_*`）与 Alpha Cutout、双面渲染。
+   - **暴风城场景与地形管线**：支持 `.obj` + `.mtl` + `*_ModelPlacementInformation.csv` 自动拼装、原生 `.wmo` / `.adt` 地形、叠加加载（Append World）与一键可走地面。
+6. **2D/3D 音频系统（`vge:audio`）**
+   - 集成单头文件 **miniaudio (`v0.11.22`)**（macOS 原生 CoreAudio），支持 2D 循环 BGM、3D 空间衰减音效（听者实时绑定相机与人物）、主音量/静音控制与无音频设备安全降级。
+   - 内置 6 个程序化生成的 WAV 音效资源（`sandbox/assets/audio/`：脚步、跳跃、落地、攻击、区域发现钟声、暴风城主题循环 BGM）。
+7. **完整物理引擎（`vge:jolt`）**
+   - 集成官方 **Jolt Physics (`v5.3.0`)**，提供静态世界 `MeshShape` BVH 碰撞体、动态刚体（可堆叠/弹跳/被人物推开的木箱与金属球，自动同步至 ECS）、`CharacterVirtual` 胶囊角色控制器（自动上台阶、坡度限制、推刚体）、Sensor 触发器区域（区域发现）与 3D BVH 射线检测。
+8. **场景序列化与 3D 视口 Gizmo 编辑器（`vge:scene_io`、`vge:gizmo`）**
+   - 基于 `nlohmann/json` 的 `.vgescene` 场景保存/加载（世界、角色、位置朝向、动态/静态道具、触发区域、光照/雾效/曝光参数）。
+   - 支持 3D 视口左键点击射线拾取（Ray-vs-AABB）与 RGB 三轴 **Translate / Rotate / Scale 3D Transform Gizmo**，拖拽实时同步物理刚体。
+9. **游戏内 WoW HUD、相机防穿墙与多线程异步加载（`vge:jobs`）**
+   - **相机防穿墙**：基于 Jolt BVH 射线检测，建筑/墙体遮挡时平滑拉近第三人称相机。
+   - **多线程 `JobSystem`**：后台线程池异步解析大型模型/世界文件，解析完成后通过主线程 GPU 上传队列（`pumpMainThread()`）安全创建 Vulkan 资源，界面不卡顿。
+10. **动作打击战斗系统与 GPU HDR 特效（`vge:combat`、`vge:vfx`）**
+    - **战斗状态机与手感闭环**：三段输入缓冲轻连招（`J`）、重击破防（`K`）、300ms 无敌帧翻滚闪避（`L`）、240ms 完美弹反/格挡（`C`）、目标锁定（`Tab` / 鼠标中键）、受击硬直与韧性破防处决倍率（1.75×）。
+    - **打击感五件套**：命中双端 **顿帧（Hitstop）**、阻尼 **相机震屏 + FOV 脉冲**、物理击退与 Jolt 箱子挥砍冲击波、6 个程序化战斗音效（带随机音高抖动）与动态命中闪光点光源。
+    - **敌人 AI（攻击令牌机制）**：内置 3 名敌方骑士（巡逻追击 → 绕圈游走 → 攻击令牌排队 → 红光 `!` 前摇预警 → 挥砍 → 硬直/破防/倒地），3D 投影头顶血条/架势条、锁定菱形准星、伤害飘字与连击评级（`A / S / SS / SSS`）。
+    - **GPU HDR 刀光与火花粒子管线**：新增 `vfx.vert` / `vfx.frag` 加色混合（Additive）HDR 渲染管线，支持实时武器挥砍刀光条带（Ribbon Trail）与面向相机的火花/弹反金环/闪避疾风/前摇红闪粒子。
 
 ## 目录结构
 
@@ -74,13 +89,17 @@
 cmake --preset default
 cmake --build --preset default
 
-# 运行 3D 场景编辑器示例
+# 运行单元测试（BLP2、骨骼、Jolt 物理、音频、JSON 场景、JobSystem、3D 射线拾取）
+./build/debug/sandbox/vge_wow_test
+
+# 运行 3D PBR 场景与 WoW 游戏沙盒
 ./build/debug/sandbox/vge_sandbox
 ```
 
 ## 示例交互说明
 
-- **相机控制**：按住鼠标右键拖拽旋转视角，或使用 `WASD` / 方向键缩放与旋转，`Q / E` 调整俯仰，`R` 重置相机，`ESC` 退出
-- **Scene Hierarchy 面板**：浏览/选中 EnTT 实体，实时新建 Sphere / Cube / Point Light 或删除实体
-- **Inspector 面板**：实时编辑选中实体的 Transform、PBR 材质（Base Color / Metallic / Roughness / Normal Scale / Emissive）、点光源参数与旋转动画
-- **Render & VMA Monitor 面板**：实时查看 FPS 曲线、**VMA** 活跃分配数与显存占用、**Render Graph** 各 Pass 读写统计与 Sync2 屏障数，以及阴影/ACES 色调映射/曝光/太阳角度/线框模式开关
+- **角色移动与视角**：`WASD` 移动、`Shift` 切换走/跑、`Space` 跳跃（带 Jolt 物理上台阶与推箱子）、鼠标右键拖拽旋转第三人称视角（自动 BVH 防穿墙）、滚轮缩放、`G` 将人物安全空投到相机下方、`R` 重置视角、`ESC` 退出
+- **HUD 与快捷技能栏**：`F1` 切换纯净游戏模式 / 编辑器面板；按键 `1–6` 或点击底部技能栏触发攻击（带物理冲击波）、生成动态木箱、生成弹性金属球、切换物理引擎、快速保存场景、快速读取场景
+- **3D 视口拾取与 Gizmo**：在 3D 视口左键点击人物或道具即可选中并显示 RGB 三轴 **Translate / Rotate / Scale 3D Gizmo**，直接拖拽编辑位置/旋转/缩放并同步 Jolt 物理
+- **拖放加载**：直接从 Finder 拖入 `.m2` / `.gltf` / `.glb`（人物）、`.obj` / `.wmo` / `.adt`（暴风城/地形场景，走后台异步线程池加载）或 `.blp` / `.png`（替换皮肤）
+- **场景保存与监控面板**：支持一键保存/读取 `.vgescene` JSON 场景文件；实时查看 FPS 曲线、**VMA** 显存占用、**Render Graph** Sync2 屏障统计、音频混音控制与物理刚体数
