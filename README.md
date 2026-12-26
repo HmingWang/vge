@@ -35,10 +35,24 @@
    - **相机防穿墙**：基于 Jolt BVH 射线检测，建筑/墙体遮挡时平滑拉近第三人称相机。
    - **多线程 `JobSystem`**：后台线程池异步解析大型模型/世界文件，解析完成后通过主线程 GPU 上传队列（`pumpMainThread()`）安全创建 Vulkan 资源，界面不卡顿。
 10. **动作打击战斗系统与 GPU HDR 特效（`vge:combat`、`vge:vfx`）**
-    - **战斗状态机与手感闭环**：三段输入缓冲轻连招（`J`）、重击破防（`K`）、300ms 无敌帧翻滚闪避（`L`）、240ms 完美弹反/格挡（`C`）、目标锁定（`Tab` / 鼠标中键）、受击硬直与韧性破防处决倍率（1.75×）。
-    - **打击感五件套**：命中双端 **顿帧（Hitstop）**、阻尼 **相机震屏 + FOV 脉冲**、物理击退与 Jolt 箱子挥砍冲击波、6 个程序化战斗音效（带随机音高抖动）与动态命中闪光点光源。
-    - **敌人 AI（攻击令牌机制）**：内置 3 名敌方骑士（巡逻追击 → 绕圈游走 → 攻击令牌排队 → 红光 `!` 前摇预警 → 挥砍 → 硬直/破防/倒地），3D 投影头顶血条/架势条、锁定菱形准星、伤害飘字与连击评级（`A / S / SS / SSS`）。
-    - **GPU HDR 刀光与火花粒子管线**：新增 `vfx.vert` / `vfx.frag` 加色混合（Additive）HDR 渲染管线，支持实时武器挥砍刀光条带（Ribbon Trail）与面向相机的火花/弹反金环/闪避疾风/前摇红闪粒子。
+    - **《黑神话：悟空》级武侠动作战斗**：5 段轻击连招（`J`）、三种棍势切换（`Z`：`劈棍 Smash` / `立棍 Pillar` / `戳棍 Thrust`）、3 颗聚气豆（Focus Orbs）蓄力重击（`K`）、**完美闪身（`L` 子弹时间慢动作 +55 棍势）**、**识破反击（轻击中按 `K`）**、**完美弹反/格挡（`C`）**、锁定（`Tab` / 中键）与 4 大法术（`[1]` 定身法、`[2]` 铜头铁臂、`[3]` 聚形散气、`[4]` 玉液葫芦），以及 **土地庙（`[H]`）** 休整回满。
+    - **二阶段 Boss AI（`黑风大王`）**：半血自动转入二阶段（红光冲击波 + 强化伤害 + 360° 范围横扫），支持攻击令牌排队、红光 `!` 前摇预警、金色定身冻结、受击硬直与破防处决。
+    - **GPU HDR 刀光与火花粒子管线**：新增 `vfx.vert` / `vfx.frag` 加色混合（Additive）HDR 渲染管线，支持绑定真实武器骨骼挂点的刀光拖尾（Ribbon Trail）、火花、弹反金环、定身符文、聚形迷雾、葫芦疗愈光点与庙宇香火余烬。
+11. **Unreal 级次时代渲染管线与 14 个 SPIR-V 着色器（`vge:pbr`）**
+    - **3 级级联阴影图集（`4096×2048` CSM Atlas）** + **16-tap 旋转泊松盘软阴影** + 几何高光抗锯齿。
+    - **物理 Rayleigh/Mie 大气天空穹顶 + 动态 FBM 飘云**（`sky.vert`/`sky.frag`）与 **指数高度雾 + 金色 Mie 丁达尔散射**。
+    - **Clearcoat 双层漆面清漆 + Subsurface 次表面散射 + 轮廓边缘光**（匹配朱漆寺庙立柱、黑瓦檐角、皮肤与松针）。
+    - **半分辨率 SSAO + 深度感知双边滤波模糊**（`ssao.frag`/`ssao_blur.frag`）。
+    - **5 级 Dual-Kawase HDR Bloom**（Karis 抗闪烁降采样 + 帐篷滤波加色升采样）。
+    - **电影级后处理合成 + FXAA 3.11**：支持 **体积丁达尔光束（God-Rays）**、**ACES / AgX Cinema / Reinhard** 三种色调映射、色温/对比度/饱和度调色、胶片颗粒、动态色散脉冲与线性空间 FXAA。
+12. **骨骼挂点武器系统与「黑风山 · 观音禅院」程序化世界（`vge:wuxia_world`、`BoneAttachmentComponent`）**
+    - 完整计算并缓存 `globalBoneMatrices`，支持将 **如意金箍棒**、**轩辕神剑**、**黑风偃月刀**、**玄铁长枪** 或任意外部 `.glb`/`.obj` 武器实时挂载到角色任意手部骨骼，并可在 UI 中拖拽微调握持偏移、旋转与缩放。
+    - 内置 **黑风山 · 观音禅院** 3D 场景（44m 石板院落 + **雨后积水反光 PBR 粗糙度与清漆水洼**、阶梯大殿、朱漆清漆立柱、飞檐黑瓦、动态呼吸火光青铜香炉、土地庙、群山环抱与古松），配备 4 套氛围预设（黄昏 / 破晓 / 血月 / 青岚）与 3 档画质预设（Cinematic Epic / High / Performance），支持独立图形配置 JSON 保存与加载。
+13. **VGE 2.1 画质、动作与次时代角色全面升级（`vge:wuxia_character`）**
+    - **纹素对齐级联阴影与 Split-Sum IBL 光影**：CSM 阴影图集改为光源原点对齐 + **Texel Snapping** 与法线偏移世界空间 Bias，消除阴影闪烁与爬行；`pbr.frag` 集成 Unreal **Karis `envBRDFApprox()` Split-Sum IBL**、动态云影反射与暖色庭院反弹 GI。
+    - **`RG16F` GTAO + 屏幕空间接触阴影 + 电影级色调映射**：半分辨率 AO 通道升级为 `RG16F`（`R = 16-tap 旋转半球 GTAO`、`G = 8-step 太阳方向接触阴影`），并由深度感知双边模糊同时滤波；`tonemap.frag` 升级为 **Stephen Hill ACES RRT+ODT** 与增强版 **AgX Cinema**，搭配 0.18 中灰枢轴对比度与亮度感知 AO。
+    - **26 骨 AAA 雕塑级武侠角色与 18 套武术动作**：内置 **天命人（Destined One）**（紧箍咒、凤翅紫金冠、双 1.4m 雉鸡翎、明代山文甲 PBR 贴图与绯红披风）、**黑风大王** 与 **黑风妖将** 三套平滑放样建模角色，完整配备 `Stand` / `Walk` / `Run` / `Jump` / `Attack_Light1..5` / `Attack_Heavy_Smash` / `Attack_Heavy_Pillar` / `Attack_Heavy_Thrust` / `Dodge_Roll` / `Block_Guard` / `Spell_Cast` / `Hit_Flinch` / `Stagger_Kneel` / `Death_Fall` 共 18 套多关键帧动作。
+    - **Hermite 平滑插值与程序化布料/翎毛物理**：`Skeleton` 采样引入 Hermite 缓动与线性混合，兼顾打击爆发力与动作流畅度；`Scene::update()` 实时驱动 `CapeUpper/Mid/Lower` 与 `PlumeL/R` 弹簧摆动与转弯侧倾。
 
 ## 目录结构
 

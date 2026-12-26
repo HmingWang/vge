@@ -94,11 +94,30 @@ const TransformComponent& Scene::transform(Entity e) const {
 
 Mat4 Scene::worldMatrix(Entity e) const {
     if (!isValid(e)) return Mat4::identity();
+    if (const auto* ba = m_impl->registry.try_get<BoneAttachmentComponent>(toEntt(e));
+        ba && ba->enabled && isValid(ba->targetCharacter) && ba->targetCharacter != e) {
+        const Mat4 socketWorld = boneWorldMatrix(ba->targetCharacter, ba->boneIndex);
+        const Mat4 offset = Mat4::translate(ba->localPosition)
+                          * Mat4::rotateEulerXYZ(ba->localRotationDeg)
+                          * Mat4::scale(ba->localScale);
+        return socketWorld * offset;
+    }
     const auto& tr = transform(e);
     if (tr.parent.valid() && isValid(tr.parent) && tr.parent != e) {
         return worldMatrix(tr.parent) * tr.localMatrix();
     }
     return tr.localMatrix();
+}
+
+Mat4 Scene::boneWorldMatrix(Entity character, std::uint32_t boneIndex) const {
+    if (!isValid(character)) return Mat4::identity();
+    const Mat4 charWorld = worldMatrix(character);
+    if (const auto* anim = tryGetAnimator(character)) {
+        if (boneIndex < anim->globalBoneMatrices.size()) {
+            return charWorld * anim->globalBoneMatrices[boneIndex];
+        }
+    }
+    return charWorld;
 }
 
 MeshRendererComponent& Scene::addMeshRenderer(Entity e, const MeshRendererComponent& comp) {
@@ -174,6 +193,16 @@ RigidBodyComponent* Scene::tryGetRigidBody(Entity e) {
 }
 const RigidBodyComponent* Scene::tryGetRigidBody(Entity e) const {
     return isValid(e) ? m_impl->registry.try_get<RigidBodyComponent>(toEntt(e)) : nullptr;
+}
+
+BoneAttachmentComponent& Scene::addBoneAttachment(Entity e, const BoneAttachmentComponent& comp) {
+    return m_impl->registry.emplace_or_replace<BoneAttachmentComponent>(toEntt(e), comp);
+}
+BoneAttachmentComponent* Scene::tryGetBoneAttachment(Entity e) {
+    return isValid(e) ? m_impl->registry.try_get<BoneAttachmentComponent>(toEntt(e)) : nullptr;
+}
+const BoneAttachmentComponent* Scene::tryGetBoneAttachment(Entity e) const {
+    return isValid(e) ? m_impl->registry.try_get<BoneAttachmentComponent>(toEntt(e)) : nullptr;
 }
 
 void Scene::syncRigidBodiesFromPhysics(const PhysicsWorld& physics) {
@@ -398,8 +427,72 @@ void Scene::update(float dt, const AssetManager* assets) {
             anim.prevClip,
             anim.prevTime,
             blendWeight,
-            anim.bonePalette
+            anim.bonePalette,
+            &anim.globalBoneMatrices
         );
+
+        // Apply procedural spring-cloth & phoenix-plume secondary motion when Wuxia rig bones are present!
+        anim.proceduralTime += dt;
+        const float horizSpeed = std::sqrt(anim.proceduralVelocity.x * anim.proceduralVelocity.x +
+                                           anim.proceduralVelocity.z * anim.proceduralVelocity.z);
+        const float windWave = std::sin(anim.proceduralTime * 2.5f) * 6.5f + std::sin(anim.proceduralTime * 4.3f) * 2.8f;
+        const float fallLift = std::clamp(-anim.proceduralVelocity.y * 2.4f, 0.0f, 34.0f);
+        const float targetCapePitch = std::clamp(horizSpeed * 5.2f + fallLift + 8.0f + windWave, -8.0f, 56.0f);
+        const float targetCapeRoll  = std::clamp(anim.proceduralTurnRate * 0.14f + std::sin(anim.proceduralTime * 1.9f) * 4.5f, -24.0f, 24.0f);
+        const float targetTorsoLean = std::clamp(anim.proceduralTurnRate * 0.055f, -12.0f, 12.0f);
+
+        const float springK = std::min(1.0f, dt * 7.5f);
+        anim.capePitchSpring += (targetCapePitch - anim.capePitchSpring) * springK;
+        anim.capeRollSpring  += (targetCapeRoll  - anim.capeRollSpring)  * springK;
+        anim.torsoLeanSpring += (targetTorsoLean - anim.torsoLeanSpring) * springK;
+
+        const auto capeU = skel.findBoneIndex("CapeUpper");
+        const auto capeM = skel.findBoneIndex("CapeMid");
+        const auto capeL = skel.findBoneIndex("CapeLower");
+        const auto plumeL = skel.findBoneIndex("PlumeL");
+        const auto plumeR = skel.findBoneIndex("PlumeR");
+
+        if (capeU || capeM || capeL || plumeL || plumeR) {
+            auto applyPivotRot = [&](std::uint32_t bIdx, float pitchDeg, float rollDeg, float yawDeg) {
+                if (bIdx >= anim.globalBoneMatrices.size()) return;
+                const Mat4 rot = Mat4::rotateEulerXYZ({pitchDeg, yawDeg, rollDeg});
+                // Rotate about the bone's own origin in model space and propagate to children
+                const Mat4& origG = anim.globalBoneMatrices[bIdx];
+                const Vec3 pivot{origG.at(3, 0), origG.at(3, 1), origG.at(3, 2)};
+                const Mat4 delta = Mat4::translate(pivot) * rot * Mat4::translate(-pivot);
+                for (std::size_t i = 0; i < skel.bones.size(); ++i) {
+                    // Check if i == bIdx or descends from bIdx
+                    std::int32_t cur = static_cast<std::int32_t>(i);
+                    bool affected = false;
+                    while (cur >= 0 && static_cast<std::size_t>(cur) < skel.bones.size()) {
+                        if (static_cast<std::uint32_t>(cur) == bIdx) { affected = true; break; }
+                        cur = skel.bones[cur].parentIndex;
+                    }
+                    if (affected) {
+                        anim.globalBoneMatrices[i] = delta * anim.globalBoneMatrices[i];
+                    }
+                }
+            };
+
+            if (capeU)  applyPivotRot(*capeU,  anim.capePitchSpring * 0.45f, anim.capeRollSpring * 0.35f, 0.0f);
+            if (capeM)  applyPivotRot(*capeM,  anim.capePitchSpring * 0.42f + std::sin(anim.proceduralTime * 4.8f) * 5.0f, anim.capeRollSpring * 0.45f, 0.0f);
+            if (capeL)  applyPivotRot(*capeL,  anim.capePitchSpring * 0.38f + std::sin(anim.proceduralTime * 6.4f + 0.9f) * 7.5f, anim.capeRollSpring * 0.55f, 0.0f);
+            if (plumeL) applyPivotRot(*plumeL, anim.capePitchSpring * 0.55f + std::sin(anim.proceduralTime * 5.2f) * 6.5f, -6.0f + anim.capeRollSpring * 0.30f, 0.0f);
+            if (plumeR) applyPivotRot(*plumeR, anim.capePitchSpring * 0.55f + std::cos(anim.proceduralTime * 5.0f) * 6.5f,  6.0f + anim.capeRollSpring * 0.30f, 0.0f);
+
+            // Recompute GPU skinning palette from updated globalBoneMatrices
+            if (skel.mode == SkinningMode::GltfInverseBind && !skel.skinJoints.empty()) {
+                const std::size_t jCount = skel.skinJoints.size();
+                anim.bonePalette.resize(jCount);
+                for (std::size_t j = 0; j < jCount; ++j) {
+                    const std::uint32_t nodeIdx = skel.skinJoints[j];
+                    const Mat4& ibm = (j < skel.inverseBindMatrices.size()) ? skel.inverseBindMatrices[j] : Mat4::identity();
+                    anim.bonePalette[j] = (nodeIdx < anim.globalBoneMatrices.size())
+                        ? (anim.globalBoneMatrices[nodeIdx] * ibm)
+                        : Mat4::identity();
+                }
+            }
+        }
     }
 }
 

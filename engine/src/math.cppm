@@ -303,6 +303,40 @@ struct alignas(16) Mat4 {
         }
         return r;
     }
+
+    static Mat4 inverse(const Mat4& a) noexcept {
+        float m[4][8]{};
+        for (int r = 0; r < 4; ++r) {
+            for (int c = 0; c < 4; ++c) m[r][c] = a.at(c, r);
+            m[r][4 + r] = 1.0f;
+        }
+        for (int col = 0; col < 4; ++col) {
+            int pivot = col;
+            float maxAbs = std::abs(m[col][col]);
+            for (int r = col + 1; r < 4; ++r) {
+                if (std::abs(m[r][col]) > maxAbs) {
+                    maxAbs = std::abs(m[r][col]);
+                    pivot = r;
+                }
+            }
+            if (maxAbs < 1e-8f) return identity();
+            if (pivot != col) {
+                for (int j = 0; j < 8; ++j) std::swap(m[col][j], m[pivot][j]);
+            }
+            const float invPiv = 1.0f / m[col][col];
+            for (int j = 0; j < 8; ++j) m[col][j] *= invPiv;
+            for (int r = 0; r < 4; ++r) {
+                if (r == col) continue;
+                const float f = m[r][col];
+                for (int j = 0; j < 8; ++j) m[r][j] -= f * m[col][j];
+            }
+        }
+        Mat4 out{};
+        for (int r = 0; r < 4; ++r) {
+            for (int c = 0; c < 4; ++c) out.at(c, r) = m[r][4 + c];
+        }
+        return out;
+    }
 };
 
 } // namespace vge

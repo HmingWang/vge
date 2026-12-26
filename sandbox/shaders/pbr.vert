@@ -15,12 +15,19 @@ struct PointLight {
 layout(set = 0, binding = 0) uniform SceneUBO {
     mat4 view;
     mat4 proj;
-    mat4 lightSpaceMatrix;
+    mat4 viewProj;
+    mat4 invViewProj;
+    mat4 invProj;
+    mat4 lightSpaceMatrices[3];
+    vec4 cascadeSplits;
     vec4 cameraPos;
     vec4 sunDirection;
     vec4 sunColorIntensity;
-    vec4 params;
+    vec4 skyZenithColor;
+    vec4 skyHorizonColor;
     vec4 fogColorDensity;
+    vec4 fogHeightParams;
+    vec4 params;
     PointLight pointLights[8];
 } scene;
 
@@ -40,7 +47,7 @@ layout(location = 0) out vec3 outWorldPos;
 layout(location = 1) out vec3 outNormal;
 layout(location = 2) out vec2 outUV;
 layout(location = 3) out vec4 outTangent;
-layout(location = 4) out vec4 outShadowCoord;
+layout(location = 4) out float outViewDepth;
 
 mat4 computeSkinMatrix() {
     if (pc.boneCount == 0u) return mat4(1.0);
@@ -69,8 +76,8 @@ void main() {
     mat4 modelSkin = pc.model * skinMat;
 
     vec4 worldPos = modelSkin * vec4(inPosition, 1.0);
+    vec4 viewPos = scene.view * worldPos;
 
-    // Guard against singular matrices (e.g., WoW animations scaling unused bones to 0)
     mat3 m3 = mat3(modelSkin);
     mat3 normalMat = (abs(determinant(m3)) > 1e-7) ? transpose(inverse(m3)) : m3;
 
@@ -78,7 +85,7 @@ void main() {
     outNormal = safeNormalize(normalMat * inNormal, vec3(0.0, 1.0, 0.0));
     outUV = inUV;
     outTangent = vec4(safeNormalize(normalMat * inTangent.xyz, vec3(1.0, 0.0, 0.0)), inTangent.w);
-    outShadowCoord = scene.lightSpaceMatrix * worldPos;
+    outViewDepth = -viewPos.z;
 
-    gl_Position = scene.proj * scene.view * worldPos;
+    gl_Position = scene.proj * viewPos;
 }

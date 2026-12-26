@@ -270,105 +270,182 @@ int drawWowGameplayHud(const WowHudState& hud, float viewportWidth, float viewpo
     ImDrawList* dl = ImGui::GetForegroundDrawList();
     int triggeredAction = 0;
 
-    // Subtle crimson edge flash when player takes damage
+    // Subtle crimson edge flash on player hit
     if (hud.hitFlashActive) {
         dl->AddRect({3.0f, 3.0f}, {viewportWidth - 3.0f, viewportHeight - 3.0f}, IM_COL32(255, 42, 42, 165), 0.0f, 0, 8.0f);
     }
+    // Subtle cyan ethereal vignette when Cloud Step is active
+    if (hud.cloudStepActive) {
+        dl->AddRect({4.0f, 4.0f}, {viewportWidth - 4.0f, viewportHeight - 4.0f}, IM_COL32(95, 220, 255, 110), 0.0f, 0, 5.0f);
+    }
 
-    // 1. Top-Center Action RPG Player Unit Frame (HP + Stamina + Poise + Active Combat State)
-    const float frameW = 310.0f;
-    const float frameH = 78.0f;
-    const float frameX = (viewportWidth - frameW) * 0.5f;
-    const float frameY = 14.0f;
+    // 1. Top-Center Cinematic Boss Health & Posture Bar (Black Myth: Wukong style!)
+    if (!hud.bossName.empty()) {
+        const float bw = std::min(560.0f, viewportWidth - (hud.editorPanelsVisible ? 800.0f : 160.0f));
+        if (bw > 180.0f) {
+            const float bx = (viewportWidth - bw) * 0.5f;
+            const float by = hud.editorPanelsVisible ? 38.0f : 26.0f;
 
-    const ImU32 borderCol = hud.perfectParryReady
-        ? IM_COL32(255, 224, 92, 255)
-        : (hud.iFrameActive ? IM_COL32(92, 228, 255, 255) : IM_COL32(198, 162, 74, 220));
-    dl->AddRectFilled({frameX, frameY}, {frameX + frameW, frameY + frameH}, IM_COL32(14, 17, 24, 215), 8.0f);
-    dl->AddRect({frameX, frameY}, {frameX + frameW, frameY + frameH}, borderCol, 8.0f, 0, 2.0f);
+            const std::string title = (hud.bossPhase >= 2)
+                ? std::format("{}   [PHASE II]", hud.bossName)
+                : hud.bossName;
+            const ImVec2 ts = ImGui::CalcTextSize(title.c_str());
+            dl->AddText({bx + (bw - ts.x) * 0.5f + 1.0f, by - 19.0f + 1.0f}, IM_COL32(0, 0, 0, 220), title.c_str());
+            dl->AddText({bx + (bw - ts.x) * 0.5f, by - 19.0f},
+                hud.bossPhase >= 2 ? IM_COL32(255, 130, 88, 255) : IM_COL32(246, 224, 174, 255), title.c_str());
 
-    const std::string title = std::format("{}  |  {}", hud.characterName, hud.combatStateLabel);
-    dl->AddText({frameX + 12.0f, frameY + 7.0f}, IM_COL32(252, 224, 132, 255), title.c_str());
+            dl->AddRectFilled({bx - 3.0f, by - 2.0f}, {bx + bw + 3.0f, by + 19.0f}, IM_COL32(10, 10, 14, 225), 3.0f);
+            dl->AddRect({bx - 3.0f, by - 2.0f}, {bx + bw + 3.0f, by + 19.0f}, IM_COL32(198, 160, 72, 220), 3.0f, 0, 1.5f);
 
-    const float barX = frameX + 12.0f;
-    const float barW = frameW - 24.0f;
-    // HP Bar (green -> crimson when low)
-    const float hpR = std::clamp(hud.hpRatio, 0.0f, 1.0f);
-    const ImU32 hpCol = (hpR < 0.3f) ? IM_COL32(225, 58, 52, 255) : IM_COL32(46, 182, 82, 255);
-    dl->AddRectFilled({barX, frameY + 27.0f}, {barX + barW, frameY + 41.0f}, IM_COL32(30, 35, 42, 235), 3.0f);
-    dl->AddRectFilled({barX, frameY + 27.0f}, {barX + barW * hpR, frameY + 41.0f}, hpCol, 3.0f);
+            const float hpR = std::clamp(hud.bossHpRatio, 0.0f, 1.0f);
+            dl->AddRectFilled({bx, by}, {bx + bw * hpR, by + 12.0f}, IM_COL32(178, 34, 34, 255), 2.0f);
+            dl->AddRectFilled({bx, by}, {bx + bw * hpR, by + 3.0f}, IM_COL32(238, 102, 76, 170), 1.0f);
 
-    // Stamina Bar (golden amber — used for attacks, dodges, blocks)
-    const float stR = std::clamp(hud.staminaRatio, 0.0f, 1.0f);
-    dl->AddRectFilled({barX, frameY + 45.0f}, {barX + barW, frameY + 56.0f}, IM_COL32(30, 35, 42, 235), 3.0f);
-    dl->AddRectFilled({barX, frameY + 45.0f}, {barX + barW * stR, frameY + 56.0f}, IM_COL32(236, 178, 48, 255), 3.0f);
+            const float poR = std::clamp(hud.bossPoiseRatio, 0.0f, 1.0f);
+            dl->AddRectFilled({bx, by + 13.0f}, {bx + bw * poR, by + 17.0f}, IM_COL32(246, 198, 72, 240), 1.0f);
+        }
+    }
 
-    // Poise / Posture Bar (cyan — stagger gauge)
-    const float poR = std::clamp(hud.poiseRatio, 0.0f, 1.0f);
-    dl->AddRectFilled({barX, frameY + 60.0f}, {barX + barW, frameY + 68.0f}, IM_COL32(30, 35, 42, 235), 2.0f);
-    dl->AddRectFilled({barX, frameY + 60.0f}, {barX + barW * poR, frameY + 68.0f}, IM_COL32(72, 198, 245, 255), 2.0f);
+    // 2. Bottom-Left Hero Vitality Cluster (HP + Stamina + Mana + Gourd)
+    const float vx = 18.0f;
+    const float vy = viewportHeight - 108.0f;
+    const float vw = 250.0f;
+    if (!hud.editorPanelsVisible || viewportWidth > 1200.0f) {
+        const ImU32 frameBorder = hud.rockSolidActive ? IM_COL32(255, 212, 68, 255)
+                                : hud.perfectParryReady ? IM_COL32(255, 232, 112, 255)
+                                : hud.iFrameActive ? IM_COL32(92, 228, 255, 255)
+                                : IM_COL32(168, 134, 62, 185);
+        dl->AddRectFilled({vx - 8.0f, vy - 24.0f}, {vx + vw + 8.0f, vy + 74.0f}, IM_COL32(10, 12, 18, 210), 6.0f);
+        dl->AddRect({vx - 8.0f, vy - 24.0f}, {vx + vw + 8.0f, vy + 74.0f}, frameBorder, 6.0f, 0, 1.5f);
 
-    // 2. Stylish Combo Counter (right-center when combo >= 2)
+        const std::string heroHdr = std::format("{}  |  葫芦 {}/{}", hud.characterName, hud.gourdCharges, hud.maxGourdCharges);
+        dl->AddText({vx, vy - 19.0f}, IM_COL32(248, 222, 148, 255), heroHdr.c_str());
+
+        // HP Bar (ivory-crimson)
+        const float hpR = std::clamp(hud.hpRatio, 0.0f, 1.0f);
+        dl->AddRectFilled({vx, vy + 2.0f}, {vx + vw, vy + 15.0f}, IM_COL32(28, 24, 24, 240), 2.0f);
+        dl->AddRectFilled({vx, vy + 2.0f}, {vx + vw * hpR, vy + 15.0f}, hpR < 0.3f ? IM_COL32(224, 52, 46, 255) : IM_COL32(224, 214, 194, 245), 2.0f);
+
+        // Stamina Bar (amber-gold)
+        const float stR = std::clamp(hud.staminaRatio, 0.0f, 1.0f);
+        dl->AddRectFilled({vx, vy + 20.0f}, {vx + vw, vy + 30.0f}, IM_COL32(24, 24, 28, 240), 2.0f);
+        dl->AddRectFilled({vx, vy + 20.0f}, {vx + vw * stR, vy + 30.0f}, IM_COL32(236, 178, 52, 245), 2.0f);
+
+        // Mana Bar (azure)
+        const float mpR = std::clamp(hud.manaRatio, 0.0f, 1.0f);
+        dl->AddRectFilled({vx, vy + 35.0f}, {vx + vw, vy + 45.0f}, IM_COL32(20, 26, 36, 240), 2.0f);
+        dl->AddRectFilled({vx, vy + 35.0f}, {vx + vw * mpR, vy + 45.0f}, IM_COL32(68, 162, 245, 245), 2.0f);
+
+        // Active status pill
+        const char* statusTag = hud.nearShrine ? "[H] Rest at Keeper's Shrine (土地庙)"
+                              : hud.rockSolidActive ? "ROCK SOLID ACTIVE"
+                              : hud.cloudStepActive ? "CLOUD STEP (2.1x UNVEIL)"
+                              : hud.combatStateLabel.c_str();
+        dl->AddText({vx, vy + 51.0f}, hud.nearShrine ? IM_COL32(255, 224, 88, 255) : IM_COL32(202, 210, 226, 225), statusTag);
+    }
+
+    // 3. Bottom-Right Wuxia Stance & 3 Golden Focus Orbs Cluster
+    if (!hud.editorPanelsVisible || viewportWidth > 1200.0f) {
+        const float fx = viewportWidth - 220.0f;
+        const float fy = viewportHeight - 102.0f;
+        dl->AddRectFilled({fx - 12.0f, fy - 24.0f}, {fx + 202.0f, fy + 68.0f}, IM_COL32(10, 12, 18, 210), 6.0f);
+        dl->AddRect({fx - 12.0f, fy - 24.0f}, {fx + 202.0f, fy + 68.0f}, IM_COL32(188, 148, 64, 200), 6.0f, 0, 1.5f);
+
+        dl->AddText({fx, fy - 18.0f}, IM_COL32(252, 220, 124, 255), hud.stanceLabel.c_str());
+
+        const int fullOrbs = std::clamp(static_cast<int>(hud.focusPoints / 100.0f), 0, 3);
+        for (int i = 0; i < 3; ++i) {
+            const ImVec2 oc{fx + 26.0f + static_cast<float>(i) * 58.0f, fy + 22.0f};
+            const bool lit = (i < fullOrbs);
+            dl->AddCircleFilled(oc, 17.0f, lit ? IM_COL32(255, 204, 62, 240) : IM_COL32(34, 34, 42, 230), 24);
+            dl->AddCircle(oc, 17.0f, lit ? IM_COL32(255, 244, 178, 255) : IM_COL32(138, 114, 66, 200), 24, 2.0f);
+            if (lit) {
+                dl->AddCircle(oc, 21.0f, IM_COL32(255, 194, 52, 120), 24, 2.2f);
+            }
+        }
+        const float focusFrac = std::clamp(hud.focusPoints / 300.0f, 0.0f, 1.0f);
+        dl->AddRectFilled({fx, fy + 48.0f}, {fx + 188.0f, fy + 56.0f}, IM_COL32(26, 26, 32, 235), 2.0f);
+        dl->AddRectFilled({fx, fy + 48.0f}, {fx + 188.0f * focusFrac, fy + 56.0f}, IM_COL32(252, 198, 58, 250), 2.0f);
+    }
+
+    // 4. Combo Rank Counter (right-center when combo >= 2)
     if (hud.comboCount >= 2) {
         const char* rank = "GOOD";
         ImU32 rankCol = IM_COL32(255, 224, 110, 255);
-        if (hud.comboCount >= 12) { rank = "SSS - DEVILISH!"; rankCol = IM_COL32(255, 76, 52, 255); }
-        else if (hud.comboCount >= 8) { rank = "SS - SAVAGE!"; rankCol = IM_COL32(255, 136, 48, 255); }
-        else if (hud.comboCount >= 5) { rank = "S - BRUTAL!"; rankCol = IM_COL32(255, 192, 56, 255); }
-        else if (hud.comboCount >= 3) { rank = "A - FIERCE"; rankCol = IM_COL32(138, 232, 255, 255); }
+        if (hud.comboCount >= 14) { rank = "SSS - MONKEY KING!"; rankCol = IM_COL32(255, 76, 52, 255); }
+        else if (hud.comboCount >= 9) { rank = "SS - MYTHIC!"; rankCol = IM_COL32(255, 146, 48, 255); }
+        else if (hud.comboCount >= 5) { rank = "S - FIERCE!"; rankCol = IM_COL32(255, 202, 58, 255); }
+        else if (hud.comboCount >= 3) { rank = "A - AGILE"; rankCol = IM_COL32(138, 232, 255, 255); }
 
-        const float cx = viewportWidth - (hud.editorPanelsVisible ? 370.0f : 44.0f) - 150.0f;
+        const float cx = viewportWidth - (hud.editorPanelsVisible ? 420.0f : 44.0f) - 165.0f;
         const float cy = viewportHeight * 0.34f - hud.comboPulse * 8.0f;
-        dl->AddRectFilled({cx - 12.0f, cy - 8.0f}, {cx + 154.0f, cy + 48.0f}, IM_COL32(14, 16, 22, 200), 8.0f);
-        dl->AddRect({cx - 12.0f, cy - 8.0f}, {cx + 154.0f, cy + 48.0f}, rankCol, 8.0f, 0, 2.0f);
+        dl->AddRectFilled({cx - 12.0f, cy - 8.0f}, {cx + 168.0f, cy + 48.0f}, IM_COL32(12, 14, 20, 205), 8.0f);
+        dl->AddRect({cx - 12.0f, cy - 8.0f}, {cx + 168.0f, cy + 48.0f}, rankCol, 8.0f, 0, 2.0f);
         const std::string hitLine = std::format("{} HITS COMBO", hud.comboCount);
         dl->AddText({cx, cy}, rankCol, hitLine.c_str());
         dl->AddText({cx, cy + 20.0f}, IM_COL32(245, 248, 255, 240), rank);
     }
 
-    // 3. Zone Discovery Banner (Golden WoW-style fade text when entering a Jolt Trigger Volume)
+    // 5. Dramatic Center Combat Callout ("PERFECT DODGE!", "SEE-THROUGH!", "PHASE II")
+    if (hud.calloutAlpha > 0.02f && !hud.calloutText.empty()) {
+        const auto aByte = static_cast<ImU32>(std::clamp(hud.calloutAlpha, 0.0f, 1.0f) * 255.0f);
+        const ImU32 cCol = IM_COL32(
+            static_cast<int>(std::clamp(hud.calloutColor.x, 0.0f, 1.0f) * 255.0f),
+            static_cast<int>(std::clamp(hud.calloutColor.y, 0.0f, 1.0f) * 255.0f),
+            static_cast<int>(std::clamp(hud.calloutColor.z, 0.0f, 1.0f) * 255.0f),
+            aByte
+        );
+        const ImVec2 sz = ImGui::CalcTextSize(hud.calloutText.c_str());
+        const float bx = (viewportWidth - sz.x) * 0.5f;
+        const float by = viewportHeight * 0.24f;
+        dl->AddRectFilled({bx - 28.0f, by - 9.0f}, {bx + sz.x + 28.0f, by + sz.y + 9.0f}, IM_COL32(10, 10, 14, aByte * 185 / 255), 6.0f);
+        dl->AddRect({bx - 28.0f, by - 9.0f}, {bx + sz.x + 28.0f, by + sz.y + 9.0f}, cCol, 6.0f, 0, 1.5f);
+        dl->AddText({bx, by}, cCol, hud.calloutText.c_str());
+    }
+
+    // 6. Zone Discovery Banner
     if (hud.discoveryAlpha > 0.02f && !hud.discoveryBanner.empty()) {
         const auto alphaByte = static_cast<ImU32>(std::clamp(hud.discoveryAlpha, 0.0f, 1.0f) * 255.0f);
         const std::string banner = std::format("~ {} ~", hud.discoveryBanner);
         const ImVec2 sz = ImGui::CalcTextSize(banner.c_str());
         const float bx = (viewportWidth - sz.x) * 0.5f;
-        const float by = 104.0f;
-        dl->AddRectFilled({bx - 22.0f, by - 8.0f}, {bx + sz.x + 22.0f, by + sz.y + 8.0f}, IM_COL32(12, 14, 20, alphaByte * 170 / 255), 6.0f);
+        const float by = 92.0f;
+        dl->AddRectFilled({bx - 22.0f, by - 7.0f}, {bx + sz.x + 22.0f, by + sz.y + 7.0f}, IM_COL32(10, 12, 18, alphaByte * 175 / 255), 6.0f);
         dl->AddText({bx, by}, IM_COL32(255, 218, 96, alphaByte), banner.c_str());
     }
 
-    // 4. Async Loading Progress Badge (while JobSystem parses heavy files in background)
+    // 7. Async Loading Progress Badge
     if (!hud.asyncLoadingLabel.empty()) {
         const std::string loadMsg = std::format("Async Loading: {} ...", hud.asyncLoadingLabel);
         const ImVec2 sz = ImGui::CalcTextSize(loadMsg.c_str());
         const float lx = (viewportWidth - sz.x) * 0.5f;
-        const float ly = 148.0f;
+        const float ly = 132.0f;
         dl->AddRectFilled({lx - 16.0f, ly - 6.0f}, {lx + sz.x + 16.0f, ly + sz.y + 6.0f}, IM_COL32(22, 46, 86, 230), 6.0f);
         dl->AddRect({lx - 16.0f, ly - 6.0f}, {lx + sz.x + 16.0f, ly + sz.y + 6.0f}, IM_COL32(95, 178, 255, 255), 6.0f, 0, 1.5f);
         dl->AddText({lx, ly}, IM_COL32(230, 245, 255, 255), loadMsg.c_str());
     }
 
-    // 5. Bottom-Center Action Combat Bar (clickable & hotkeyed!)
-    const float barTotalW = 588.0f;
+    // 8. Bottom-Center Wuxia Mystical Spell Bar ([1-4] Spells + [5] Stance + [6] Lock)
+    const float barTotalW = 612.0f;
     const float barTotalH = 54.0f;
-    ImGui::SetNextWindowPos({(viewportWidth - barTotalW) * 0.5f, viewportHeight - barTotalH - 14.0f}, ImGuiCond_Always);
+    ImGui::SetNextWindowPos({(viewportWidth - barTotalW) * 0.5f, viewportHeight - barTotalH - 26.0f}, ImGuiCond_Always);
     ImGui::SetNextWindowSize({barTotalW, barTotalH}, ImGuiCond_Always);
     constexpr ImGuiWindowFlags barFlags = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove
                                         | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoScrollbar;
-    ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0.06f, 0.08f, 0.12f, 0.88f));
-    ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0.76f, 0.62f, 0.28f, 0.85f));
-    if (ImGui::Begin("##WowActionBar", nullptr, barFlags)) {
-        const std::array<const char*, 6> labels{
-            "[J/1] Light",
-            "[K/2] Heavy",
-            "[L/3] Dodge",
-            "[C/4] Parry",
-            "[Tab] Lock",
-            "[6] +Crate",
+    ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0.05f, 0.06f, 0.09f, 0.90f));
+    ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0.76f, 0.58f, 0.24f, 0.85f));
+    if (ImGui::Begin("##WuxiaSpellBar", nullptr, barFlags)) {
+        const std::array<std::string, 6> labels{
+            hud.cdImmobilize > 0.05f ? std::format("[1] {:.1f}s", hud.cdImmobilize) : "[1] 定身",
+            hud.cdRockSolid  > 0.05f ? std::format("[2] {:.1f}s", hud.cdRockSolid)  : "[2] 铜头",
+            hud.cdCloudStep  > 0.05f ? std::format("[3] {:.1f}s", hud.cdCloudStep)  : "[3] 聚形",
+            std::format("[4] 葫芦({})", hud.gourdCharges),
+            "[Z/5] 棍势",
+            "[Tab] 锁定",
         };
         for (int i = 0; i < 6; ++i) {
             if (i > 0) ImGui::SameLine();
-            if (ImGui::Button(labels[i], ImVec2(88.0f, 34.0f))) {
+            if (ImGui::Button(labels[i].c_str(), ImVec2(92.0f, 34.0f))) {
                 triggeredAction = i + 1;
             }
         }
@@ -376,11 +453,11 @@ int drawWowGameplayHud(const WowHudState& hud, float viewportWidth, float viewpo
     ImGui::End();
     ImGui::PopStyleColor(2);
 
-    // Subtle control hint bottom-left
     const char* hint = hud.editorPanelsVisible
-        ? "[F1] Pure Combat HUD  |  [J] 3-Combo  [K] Heavy  [L] Dodge  [C] Parry  [Tab] Lock-On  [F2] Cam"
-        : "[F1] Editor  |  [J] 3-Hit Combo  [K] Heavy Break  [L] Dodge I-Frame  [C] Perfect Parry  [Tab] Lock-On";
-    dl->AddText({14.0f, viewportHeight - 24.0f}, IM_COL32(220, 228, 240, 205), hint);
+        ? "[F1] Pure Game Mode  |  [J] 5-Combo  [K] Focus Heavy  [L] Dodge  [C] Parry  [Z] Stance  [1-4] Spells  [F2] Cam"
+        : "[F1] Open UE5 Studio  |  [J] 5-Combo  [K] Focus Heavy  [L] Perfect Dodge  [C] Parry  [Z] Stance  [1-4] Spells";
+    const ImVec2 hs = ImGui::CalcTextSize(hint);
+    dl->AddText({(viewportWidth - hs.x) * 0.5f, viewportHeight - 19.0f}, IM_COL32(215, 224, 238, 200), hint);
 
     return triggeredAction;
 }
@@ -430,8 +507,13 @@ void drawCombatOverlay3D(
         const float bx = headScr.x - bw * 0.5f;
         const float by = headScr.y;
 
-        // Name & Staggered/Windup status badge
-        if (e.isTelegraphing()) {
+        // Name & Staggered/Windup/Frozen status badge
+        if (e.isImmobilized()) {
+            const std::string frozen = std::format("FROZEN 定 ({:.1f}s)", e.immobilizeTimer);
+            const ImVec2 fs = ImGui::CalcTextSize(frozen.c_str());
+            dl->AddRectFilled({headScr.x - fs.x * 0.5f - 6.0f, by - 36.0f}, {headScr.x + fs.x * 0.5f + 6.0f, by - 18.0f}, IM_COL32(128, 92, 10, 235), 4.0f);
+            dl->AddText({headScr.x - fs.x * 0.5f, by - 34.0f}, IM_COL32(255, 238, 128, 255), frozen.c_str());
+        } else if (e.isTelegraphing()) {
             // Bold Sekiro-style Crimson Attack Telegraph Warning!
             const char* warn = "! ATTACK !";
             const ImVec2 ws = ImGui::CalcTextSize(warn);

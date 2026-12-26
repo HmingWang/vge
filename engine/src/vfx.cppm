@@ -194,6 +194,80 @@ public:
         spawnHitSparks(pos, {0, 1, 0}, 14, {5.5f, 0.55f, 0.25f, 1.0f}, 3.6f, 0.19f);
     }
 
+    void spawnGoldenShockwaveRing(const Vec3& pos, float speed = 9.0f, const Vec4& hdrColor = {5.8f, 3.6f, 0.85f, 1.0f}) {
+        constexpr int kCount = 36;
+        for (int i = 0; i < kCount; ++i) {
+            if (particles.size() >= kMaxParticles) break;
+            const float ang = (static_cast<float>(i) / static_cast<float>(kCount)) * 6.2831853f;
+            const Vec3 dir{std::cos(ang), 0.06f, std::sin(ang)};
+            particles.push_back(SparkParticle{
+                .position = pos + Vec3{dir.x * 0.25f, 0.12f, dir.z * 0.25f},
+                .velocity = dir * (speed * (0.85f + nextRand01() * 0.3f)),
+                .color = hdrColor,
+                .size = 0.26f,
+                .age = 0.0f,
+                .maxAge = 0.42f,
+                .gravity = -1.2f,
+                .drag = 4.2f,
+            });
+        }
+    }
+
+    void spawnImmobilizeRunes(const Vec3& pos) {
+        constexpr int kCount = 24;
+        for (int i = 0; i < kCount; ++i) {
+            if (particles.size() >= kMaxParticles) break;
+            const float ang = (static_cast<float>(i) / static_cast<float>(kCount)) * 6.2831853f;
+            const float yOff = (nextRand01() - 0.3f) * 1.4f;
+            particles.push_back(SparkParticle{
+                .position = pos + Vec3{std::cos(ang) * 0.95f, yOff, std::sin(ang) * 0.95f},
+                .velocity = Vec3{-std::sin(ang) * 1.4f, 0.85f, std::cos(ang) * 1.4f},
+                .color = {6.0f, 4.6f, 0.95f, 1.0f},
+                .size = 0.20f,
+                .age = 0.0f,
+                .maxAge = 0.85f,
+                .gravity = 0.0f,
+                .drag = 0.8f,
+            });
+        }
+    }
+
+    void spawnCloudStepMist(const Vec3& pos) {
+        spawnHitSparks(pos, {0, 1, 0}, 32, {1.2f, 3.8f, 5.2f, 0.92f}, 4.8f, 0.34f);
+    }
+
+    void spawnGourdHealAura(const Vec3& pos) {
+        for (int i = 0; i < 26; ++i) {
+            if (particles.size() >= kMaxParticles) break;
+            const float ang = nextRand01() * 6.2831853f;
+            const float r = 0.35f + nextRand01() * 0.75f;
+            particles.push_back(SparkParticle{
+                .position = pos + Vec3{std::cos(ang) * r, -0.4f + nextRand01() * 0.9f, std::sin(ang) * r},
+                .velocity = {0.0f, 2.2f + nextRand01() * 1.8f, 0.0f},
+                .color = {0.95f, 4.6f, 1.9f, 1.0f},
+                .size = 0.17f,
+                .age = 0.0f,
+                .maxAge = 0.72f,
+                .gravity = 0.4f,
+                .drag = 1.4f,
+            });
+        }
+    }
+
+    void spawnAmbientEmber(const Vec3& pos) {
+        if (particles.size() >= kMaxParticles) return;
+        particles.push_back(SparkParticle{
+            .position = pos + Vec3{(nextRand01() - 0.5f) * 1.4f, 0.1f, (nextRand01() - 0.5f) * 1.4f},
+            .velocity = {(nextRand01() - 0.5f) * 0.5f, 0.85f + nextRand01() * 1.1f, (nextRand01() - 0.5f) * 0.5f},
+            .color = {4.2f, 1.65f, 0.35f, 0.92f},
+            .size = 0.065f + nextRand01() * 0.055f,
+            .age = 0.0f,
+            .maxAge = 1.6f + nextRand01() * 1.2f,
+            .gravity = 0.15f,
+            .drag = 0.35f,
+        });
+    }
+
     void update(float dt) {
         dt = std::clamp(dt, 1e-4f, 0.05f);
         playerTrail.update(dt);

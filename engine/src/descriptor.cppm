@@ -138,6 +138,27 @@ public:
         return *this;
     }
 
+    DescriptorWriter& writeImage(
+        std::uint32_t binding,
+        vk::ImageView imageView,
+        const Sampler& sampler,
+        vk::ImageLayout layout = vk::ImageLayout::eShaderReadOnlyOptimal,
+        vk::DescriptorType type = vk::DescriptorType::eCombinedImageSampler
+    ) {
+        const auto& info = m_imageInfos.emplace_back(vk::DescriptorImageInfo{
+            .sampler = sampler.handle(),
+            .imageView = imageView,
+            .imageLayout = layout,
+        });
+        m_writes.push_back(vk::WriteDescriptorSet{
+            .dstBinding = binding,
+            .descriptorCount = 1,
+            .descriptorType = type,
+            .pImageInfo = &info,
+        });
+        return *this;
+    }
+
     void update(const Context& ctx, vk::DescriptorSet set) {
         for (auto& w : m_writes) {
             w.dstSet = set;

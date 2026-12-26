@@ -20,29 +20,153 @@ import :vfx;
 export namespace vge {
 
 inline constexpr std::uint32_t kMaxPointLights = 8;
-inline constexpr std::uint32_t kShadowMapSize = 2048;
+inline constexpr std::uint32_t kShadowAtlasWidth = 4096;
+inline constexpr std::uint32_t kShadowAtlasHeight = 2048;
+inline constexpr std::uint32_t kBloomMipCount = 5;
 inline constexpr std::uint32_t kMaxBoneMatrices = 4096;
 inline constexpr std::uint32_t kMaxVfxVertices = 32768;
 
 struct PbrRenderSettings {
-    float exposure = 1.10f;
-    float ambientStrength = 0.34f;
-    float shadowBias = 0.0015f;
-    float shadowRadius = 32.0f;
-    Vec3 shadowFocus{0.0f, 0.0f, 0.0f};
-    float sunAzimuthDeg = 42.0f;
-    float sunElevationDeg = 52.0f;
-    float sunIntensity = 3.2f;
-    Vec3 sunColor{1.0f, 0.96f, 0.88f};
-    Vec3 skyColor{0.34f, 0.56f, 0.86f};
-    Vec3 fogColor{0.56f, 0.72f, 0.90f};
-    float fogDensity = 0.0045f;
-    bool enableShadows = true;
-    bool enableFog = true;
-    bool enableFrustumCulling = true;
-    bool enableToneMapping = true;
-    bool enableVignette = true;
-    bool wireframe = false;
+    // 1. Cascaded Shadows (3-Cascade 4096x2048 Atlas + 16-tap Rotated Poisson PCF)
+    bool  enableShadows = true;
+    float shadowBias = 0.0012f;
+    float shadowSoftness = 1.05f;
+    float shadowRadius = 42.0f;
+    Vec3  shadowFocus{0.0f, 0.0f, 0.0f};
+
+    // 2. Physical Sun, Sky Dome & IBL
+    float sunAzimuthDeg = 28.0f;
+    float sunElevationDeg = 24.0f;
+    float sunIntensity = 4.6f;
+    Vec3  sunColor{1.0f, 0.84f, 0.62f};
+    Vec3  skyColor{0.18f, 0.24f, 0.36f}; // Legacy clear fallback
+    Vec3  skyZenithColor{0.09f, 0.14f, 0.28f};
+    Vec3  skyHorizonColor{0.68f, 0.44f, 0.28f};
+    float cloudCoverage = 0.48f;
+    float ambientStrength = 0.36f;
+    float iblStrength = 1.0f;
+    bool  enableSkyDome = true;
+
+    // 3. Height Fog & Volumetric Sun God-Rays
+    bool  enableFog = true;
+    Vec3  fogColor{0.46f, 0.38f, 0.34f};
+    float fogDensity = 0.0115f;
+    float fogBaseHeight = -1.5f;
+    float fogHeightFalloff = 0.085f;
+    float fogMieScatter = 0.65f;
+    bool  enableGodRays = true;
+    float godRayWeight = 0.34f;
+
+    // 4. Screen-Space Ambient Occlusion (SSAO + Bilateral Blur)
+    bool  enableSsao = true;
+    float ssaoRadius = 0.72f;
+    float ssaoIntensity = 1.15f;
+    float ssaoBias = 0.025f;
+
+    // 5. Dual-Kawase HDR Bloom (5-Mip Pyramid)
+    bool  enableBloom = true;
+    float bloomThreshold = 1.05f;
+    float bloomKnee = 0.55f;
+    float bloomIntensity = 0.42f;
+    float bloomRadius = 1.25f;
+
+    // 6. Tone Mapping, Color Grading & Anti-Aliasing
+    int   toneMapper = 1; // 0 = ACES Filmic, 1 = AgX Cinema (UE5 look), 2 = Reinhard Extended
+    float exposure = 1.08f;
+    float contrast = 1.06f;
+    float saturation = 1.10f;
+    float colorTempShift = 0.08f;
+    float vignetteStrength = 0.22f;
+    float filmGrain = 0.014f;
+    float chromaticAberration = 0.0010f;
+    bool  enableToneMapping = true;
+    bool  enableVignette = true;
+    bool  enableFxaa = true;
+    bool  enableFrustumCulling = true;
+    bool  wireframe = false;
+
+    // Transient runtime combat pulse (does not overwrite base setting when saved)
+    float dynamicChromaticBoost = 0.0f;
+
+    void applyMoodPreset(int moodId) noexcept {
+        switch (moodId) {
+            case 0: // Black Wind Dusk (黑风山 · 黄昏)
+                sunAzimuthDeg = 28.0f; sunElevationDeg = 24.0f; sunIntensity = 5.4f;
+                sunColor = {1.0f, 0.82f, 0.56f};
+                skyZenithColor = {0.07f, 0.13f, 0.28f};
+                skyHorizonColor = {0.78f, 0.45f, 0.24f};
+                skyColor = skyHorizonColor;
+                cloudCoverage = 0.50f;
+                ambientStrength = 0.38f; iblStrength = 1.18f;
+                fogColor = {0.42f, 0.33f, 0.28f}; fogDensity = 0.0115f;
+                fogBaseHeight = -1.5f; fogHeightFalloff = 0.085f; fogMieScatter = 0.72f;
+                godRayWeight = 0.38f;
+                toneMapper = 1;
+                exposure = 1.12f; contrast = 1.06f; saturation = 1.12f; colorTempShift = 0.08f;
+                break;
+            case 1: // Golden Dawn (禅院破晓)
+                sunAzimuthDeg = -36.0f; sunElevationDeg = 34.0f; sunIntensity = 4.8f;
+                sunColor = {1.0f, 0.92f, 0.74f};
+                skyZenithColor = {0.16f, 0.34f, 0.68f};
+                skyHorizonColor = {0.88f, 0.72f, 0.56f};
+                skyColor = skyHorizonColor;
+                cloudCoverage = 0.40f;
+                ambientStrength = 0.42f; iblStrength = 1.15f;
+                fogColor = {0.64f, 0.66f, 0.72f}; fogDensity = 0.0085f;
+                fogBaseHeight = -1.0f; fogHeightFalloff = 0.09f; fogMieScatter = 0.55f;
+                godRayWeight = 0.32f;
+                exposure = 1.02f; contrast = 1.04f; saturation = 1.06f; colorTempShift = 0.04f;
+                break;
+            case 2: // Blood Moon Boss (血月妖雾)
+                sunAzimuthDeg = 18.0f; sunElevationDeg = 28.0f; sunIntensity = 3.8f;
+                sunColor = {1.0f, 0.30f, 0.22f};
+                skyZenithColor = {0.03f, 0.03f, 0.07f};
+                skyHorizonColor = {0.36f, 0.08f, 0.09f};
+                skyColor = skyHorizonColor;
+                cloudCoverage = 0.62f;
+                ambientStrength = 0.28f; iblStrength = 0.85f;
+                fogColor = {0.20f, 0.07f, 0.08f}; fogDensity = 0.015f;
+                fogBaseHeight = -1.0f; fogHeightFalloff = 0.07f; fogMieScatter = 0.85f;
+                godRayWeight = 0.44f;
+                exposure = 1.24f; contrast = 1.14f; saturation = 1.18f; colorTempShift = 0.16f;
+                break;
+            case 3: // Jade Mist (青岚仙雾)
+            default:
+                sunAzimuthDeg = 52.0f; sunElevationDeg = 38.0f; sunIntensity = 3.6f;
+                sunColor = {0.82f, 0.96f, 0.92f};
+                skyZenithColor = {0.08f, 0.20f, 0.26f};
+                skyHorizonColor = {0.42f, 0.62f, 0.58f};
+                skyColor = skyHorizonColor;
+                cloudCoverage = 0.58f;
+                ambientStrength = 0.46f; iblStrength = 1.10f;
+                fogColor = {0.32f, 0.48f, 0.46f}; fogDensity = 0.014f;
+                fogBaseHeight = -0.5f; fogHeightFalloff = 0.065f; fogMieScatter = 0.42f;
+                godRayWeight = 0.28f;
+                exposure = 1.06f; contrast = 1.03f; saturation = 0.96f; colorTempShift = -0.14f;
+                break;
+        }
+    }
+
+    void applyQualityPreset(int qualityId) noexcept {
+        if (qualityId == 0) { // Cinematic Epic (UE5-style)
+            enableShadows = true; shadowSoftness = 1.15f;
+            enableSkyDome = true; enableFog = true; enableGodRays = true;
+            enableSsao = true; ssaoIntensity = 1.20f;
+            enableBloom = true; bloomIntensity = 0.44f;
+            enableFxaa = true; enableToneMapping = true; enableVignette = true;
+        } else if (qualityId == 1) { // High
+            enableShadows = true; shadowSoftness = 0.90f;
+            enableSkyDome = true; enableFog = true; enableGodRays = false;
+            enableSsao = true; ssaoIntensity = 0.95f;
+            enableBloom = true; bloomIntensity = 0.34f;
+            enableFxaa = true; enableToneMapping = true; enableVignette = true;
+        } else { // Performance
+            enableShadows = true; shadowSoftness = 0.55f;
+            enableSkyDome = true; enableFog = true; enableGodRays = false;
+            enableSsao = false; enableBloom = false;
+            enableFxaa = false; enableToneMapping = true; enableVignette = false;
+        }
+    }
 };
 
 struct CameraData {
@@ -63,11 +187,13 @@ public:
       , m_swapchain(&swapchain)
       , m_assets(&assets)
       , m_shadowSampler(Sampler::createShadowSampler(allocator.context()))
-      , m_hdrSampler(Sampler::createClampLinear(allocator.context())) {
+      , m_linearClampSampler(Sampler::createClampLinear(allocator.context()))
+      , m_nearestClampSampler(Sampler::createClampNearest(allocator.context())) {
         m_supportsWireframe = m_ctx->physicalDevice().getFeatures().fillModeNonSolid == vk::True;
 
         createOffscreenTargets(swapchain.extent());
         createDescriptors();
+        updateResolutionDescriptors();
         createPipelines(shaderDir);
     }
 
@@ -75,9 +201,10 @@ public:
     PbrRenderer& operator=(const PbrRenderer&) = delete;
 
     void onResize(vk::Extent2D newExtent) {
+        if (newExtent.width == 0 || newExtent.height == 0) return;
         m_ctx->waitIdle();
-        createHdrTarget(newExtent);
-        updatePostProcessDescriptor();
+        createResolutionTargets(newExtent);
+        updateResolutionDescriptors();
     }
 
     PbrRenderSettings& settings() noexcept { return m_settings; }
@@ -92,23 +219,33 @@ public:
         const Scene& scene,
         const CameraData& camera,
         const ImGuiLayer* imguiLayer = nullptr,
-        std::span<const VfxVertex> vfxVertices = {}
+        std::span<const VfxVertex> vfxVertices = {},
+        float elapsedTimeSec = 0.0f
     ) {
-        const Mat4 lightSpace = computeSunLightSpaceMatrix();
+        const std::array<Mat4, 3> cascades = computeCascadeMatrices();
         extractFrustumPlanes(camera.proj * camera.view);
-        updateSceneUbo(frame.frameIndex, scene, camera, lightSpace);
+        updateSceneUbo(frame.frameIndex, scene, camera, cascades, elapsedTimeSec);
         uploadBonePalettes(frame.frameIndex, scene);
         m_lastVfxVertexCount = static_cast<std::uint32_t>(std::min<std::size_t>(vfxVertices.size(), kMaxVfxVertices));
         if (m_lastVfxVertexCount > 0) {
             m_vfxBuffers[frame.frameIndex].writeSpan(vfxVertices.first(m_lastVfxVertexCount));
         }
 
-        // Build declarative Render Graph for this frame
+        // Declarative Vulkan 1.3 Synchronization2 RenderGraph
         m_renderGraph.clear();
 
-        const auto shadowRes = m_renderGraph.importImage("ShadowMap (2048x2048 D32F)", m_shadowMap, RGUsage::Undefined);
-        const auto hdrRes    = m_renderGraph.importImage("HDR Color (RGBA16F)", m_hdrColor, RGUsage::Undefined);
-        const auto depthRes  = m_renderGraph.importImage(
+        const auto shadowRes   = m_renderGraph.importImage("CSM Shadow Atlas (4096x2048 D32F)", m_shadowAtlas, RGUsage::Undefined);
+        const auto hdrRes      = m_renderGraph.importImage("HDR Color (RGBA16F)", m_hdrColor, RGUsage::Undefined);
+        const auto ssaoRawRes  = m_renderGraph.importImage("SSAO Half-Res (R16F)", m_ssaoRaw, RGUsage::Undefined);
+        const auto ssaoBlurRes = m_renderGraph.importImage("SSAO Bilateral Blur (R16F)", m_ssaoBlur, RGUsage::Undefined);
+        const auto ldrRes      = m_renderGraph.importImage("LDR Composite (RGBA16F)", m_ldrColor, RGUsage::Undefined);
+
+        std::array<RGResourceHandle, kBloomMipCount> bloomRes{};
+        for (std::uint32_t i = 0; i < kBloomMipCount; ++i) {
+            bloomRes[i] = m_renderGraph.importImage(std::format("Bloom Mip {}", i), m_bloomMips[i], RGUsage::Undefined);
+        }
+
+        const auto depthRes = m_renderGraph.importImage(
             "Scene Depth (D32F)",
             m_swapchain->depthImage(),
             m_swapchain->depthImageView(),
@@ -117,7 +254,7 @@ public:
             vk::ImageAspectFlagBits::eDepth,
             RGUsage::Undefined
         );
-        const auto swapRes   = m_renderGraph.importImage(
+        const auto swapRes = m_renderGraph.importImage(
             "Swapchain Color (BGRA8_SRGB)",
             m_swapchain->image(frame.imageIndex),
             m_swapchain->imageView(frame.imageIndex),
@@ -127,20 +264,20 @@ public:
             RGUsage::Undefined
         );
 
-        // Pass 1: Directional Shadow Map Pass
+        // Pass 1: 3-Cascade Directional Shadow Atlas (Near 14m / Mid 45m / Far 140m)
         m_renderGraph.addPass(
-            "1. ShadowMap Pass",
+            "1. CSM Shadow Atlas (3 Cascades)",
             [&](RGPassBuilder& b) {
                 b.write(shadowRes, RGUsage::DepthAttachmentWrite);
             },
-            [this, &frame, &scene, lightSpace](const vk::raii::CommandBuffer& cmd) {
-                recordShadowPass(cmd, frame, scene, lightSpace);
+            [this, &frame, &scene, cascades](const vk::raii::CommandBuffer& cmd) {
+                recordShadowAtlasPass(cmd, frame, scene, cascades);
             }
         );
 
-        // Pass 2: HDR Cook-Torrance PBR Forward Pass
+        // Pass 2: HDR Cook-Torrance/Clearcoat/SSS PBR + Sky Dome + Additive HDR VFX
         m_renderGraph.addPass(
-            "2. HDR PBR Forward Pass",
+            "2. HDR PBR + SkyDome + VFX",
             [&](RGPassBuilder& b) {
                 b.read(shadowRes, RGUsage::SampledFragment);
                 b.write(hdrRes, RGUsage::ColorAttachmentWrite);
@@ -151,22 +288,92 @@ public:
             }
         );
 
-        // Pass 3: Post-Processing (ACES Filmic Tone Mapping + Exposure + Vignette)
+        // Pass 3: Half-Res Screen-Space Ambient Occlusion (SSAO)
         m_renderGraph.addPass(
-            "3. ACES ToneMap PostPass",
+            "3. SSAO (Half-Res)",
+            [&](RGPassBuilder& b) {
+                b.read(depthRes, RGUsage::DepthReadOnly);
+                b.write(ssaoRawRes, RGUsage::ColorAttachmentWrite);
+            },
+            [this, &frame](const vk::raii::CommandBuffer& cmd) {
+                recordSsaoPass(cmd, frame);
+            }
+        );
+
+        // Pass 4: SSAO Bilateral Depth-Aware Blur
+        m_renderGraph.addPass(
+            "4. SSAO Bilateral Blur",
+            [&](RGPassBuilder& b) {
+                b.read(ssaoRawRes, RGUsage::SampledFragment);
+                b.read(depthRes, RGUsage::DepthReadOnly);
+                b.write(ssaoBlurRes, RGUsage::ColorAttachmentWrite);
+            },
+            [this](const vk::raii::CommandBuffer& cmd) {
+                recordSsaoBlurPass(cmd);
+            }
+        );
+
+        // Pass 5..9: Dual-Kawase Bloom Downsample Pyramid (5 Mips, Karis anti-firefly)
+        for (std::uint32_t i = 0; i < kBloomMipCount; ++i) {
+            const auto srcRes = (i == 0) ? hdrRes : bloomRes[i - 1];
+            m_renderGraph.addPass(
+                std::format("5.{}. Bloom Down Mip {}", i, i),
+                [&, srcRes, i](RGPassBuilder& b) {
+                    b.read(srcRes, RGUsage::SampledFragment);
+                    b.write(bloomRes[i], RGUsage::ColorAttachmentWrite);
+                },
+                [this, i](const vk::raii::CommandBuffer& cmd) {
+                    recordBloomDownPass(cmd, i);
+                }
+            );
+        }
+
+        // Pass 10: Dual-Kawase Bloom Additive Upsample Chain (Mip 4 -> Mip 0)
+        for (int i = static_cast<int>(kBloomMipCount) - 2; i >= 0; --i) {
+            const std::uint32_t dstIdx = static_cast<std::uint32_t>(i);
+            m_renderGraph.addPass(
+                std::format("6.{}. Bloom Up Mip {}", dstIdx, dstIdx),
+                [&, dstIdx](RGPassBuilder& b) {
+                    b.read(bloomRes[dstIdx + 1], RGUsage::SampledFragment);
+                    b.write(bloomRes[dstIdx], RGUsage::ColorAttachmentReadWrite);
+                },
+                [this, dstIdx](const vk::raii::CommandBuffer& cmd) {
+                    recordBloomUpPass(cmd, dstIdx);
+                }
+            );
+        }
+
+        // Pass 11: Cinematic Composite (SSAO + God-Rays + Bloom + CA + ACES/AgX + Color Grade)
+        m_renderGraph.addPass(
+            "7. ToneMap / AgX / GodRays",
             [&](RGPassBuilder& b) {
                 b.read(hdrRes, RGUsage::SampledFragment);
-                b.write(swapRes, RGUsage::ColorAttachmentWrite);
+                b.read(bloomRes[0], RGUsage::SampledFragment);
+                b.read(ssaoBlurRes, RGUsage::SampledFragment);
+                b.read(depthRes, RGUsage::DepthReadOnly);
+                b.write(ldrRes, RGUsage::ColorAttachmentWrite);
             },
             [this, &frame](const vk::raii::CommandBuffer& cmd) {
                 recordToneMapPass(cmd, frame);
             }
         );
 
-        // Pass 4: Dear ImGui Editor Overlay Pass
+        // Pass 12: FXAA 3.11 Edge Anti-Aliasing -> Swapchain (Linear -> Hardware sRGB)
+        m_renderGraph.addPass(
+            "8. FXAA Anti-Aliasing",
+            [&](RGPassBuilder& b) {
+                b.read(ldrRes, RGUsage::SampledFragment);
+                b.write(swapRes, RGUsage::ColorAttachmentWrite);
+            },
+            [this, &frame](const vk::raii::CommandBuffer& cmd) {
+                recordFxaaPass(cmd, frame);
+            }
+        );
+
+        // Pass 13: ImGui Editor / Wukong HUD Overlay
         if (imguiLayer) {
             m_renderGraph.addPass(
-                "4. ImGui Editor Overlay",
+                "9. UI / Wukong HUD Overlay",
                 [&](RGPassBuilder& b) {
                     b.write(swapRes, RGUsage::ColorAttachmentReadWrite);
                 },
@@ -182,19 +389,26 @@ public:
 
 private:
     struct alignas(16) GpuPointLight {
-        Vec4 positionRange{};   // xyz = pos, w = range
-        Vec4 colorIntensity{};  // rgb = color, w = intensity
+        Vec4 positionRange{};
+        Vec4 colorIntensity{};
     };
 
     struct alignas(16) GpuSceneUBO {
         Mat4 view;
         Mat4 proj;
-        Mat4 lightSpaceMatrix;
-        Vec4 cameraPos;         // xyz = camPos, w = ambientStrength
-        Vec4 sunDirection;      // xyz = dir towards sun, w = shadowBias
-        Vec4 sunColorIntensity; // rgb = color, w = intensity
-        Vec4 params;            // x = pointLightCount, y = enableShadows
-        Vec4 fogColorDensity;   // rgb = fogColor, w = fogDensity (0 = disabled)
+        Mat4 viewProj;
+        Mat4 invViewProj;
+        Mat4 invProj;
+        std::array<Mat4, 3> lightSpaceMatrices{};
+        Vec4 cascadeSplits;     // x=near, y=mid, z=far, w=shadowSoftness
+        Vec4 cameraPos;         // xyz=camPos, w=ambientStrength
+        Vec4 sunDirection;      // xyz=sunDir, w=shadowBias
+        Vec4 sunColorIntensity; // rgb=color, w=intensity
+        Vec4 skyZenithColor;    // rgb=zenith, w=cloudCoverage
+        Vec4 skyHorizonColor;   // rgb=horizon, w=elapsedTime
+        Vec4 fogColorDensity;   // rgb=fogColor, w=fogDensity
+        Vec4 fogHeightParams;   // x=baseHeight, y=heightFalloff, z=mieScatter, w=godRayWeight
+        Vec4 params;            // x=pointLightCount, y=enableShadows, z=iblStrength, w=exposure
         std::array<GpuPointLight, kMaxPointLights> pointLights{};
     };
 
@@ -214,51 +428,111 @@ private:
         std::uint32_t pad1 = 0;
     };
 
-    struct ToneMapPush {
-        float exposure = 1.0f;
-        std::uint32_t enableToneMapping = 1;
-        std::uint32_t enableVignette = 1;
+    struct SsaoPush {
+        float radius = 0.72f;
+        float bias = 0.025f;
+        float intensity = 1.15f;
+        float enabled = 1.0f;
+    };
+
+    struct BloomDownPush {
+        Vec2 srcTexelSize{};
+        float threshold = 1.05f;
+        float knee = 0.55f;
+        std::uint32_t isFirstMip = 0;
+        std::uint32_t enabled = 1;
+        float pad0 = 0.0f;
+        float pad1 = 0.0f;
+    };
+
+    struct BloomUpPush {
+        Vec2 srcTexelSize{};
+        float filterRadius = 1.25f;
         float pad = 0.0f;
     };
 
-    void createHdrTarget(vk::Extent2D extent) {
-        m_hdrColor = Image::createColorAttachment(
-            *m_allocator,
-            extent,
-            vk::Format::eR16G16B16A16Sfloat,
-            vk::ImageUsageFlagBits::eSampled
-        );
+    struct ToneMapPush {
+        float exposure = 1.08f;
+        float bloomIntensity = 0.42f;
+        float ssaoIntensity = 1.15f;
+        float contrast = 1.06f;
+        float saturation = 1.10f;
+        float colorTempShift = 0.08f;
+        float vignetteStrength = 0.22f;
+        float filmGrain = 0.014f;
+        float chromaticAberration = 0.0010f;
+        float godRayWeight = 0.34f;
+        std::uint32_t toneMapper = 1;
+        std::uint32_t flags = 0x1F;
+    };
+
+    struct FxaaPush {
+        Vec2 texelSize{};
+        std::uint32_t enabled = 1;
+        float pad = 0.0f;
+    };
+
+    static vk::Extent2D halfExtent(vk::Extent2D e, std::uint32_t shift = 1) noexcept {
+        return {std::max(1u, e.width >> shift), std::max(1u, e.height >> shift)};
+    }
+
+    void createResolutionTargets(vk::Extent2D extent) {
+        m_hdrColor = Image::createColorAttachment(*m_allocator, extent, vk::Format::eR16G16B16A16Sfloat, vk::ImageUsageFlagBits::eSampled);
+        m_ldrColor = Image::createColorAttachment(*m_allocator, extent, vk::Format::eR16G16B16A16Sfloat, vk::ImageUsageFlagBits::eSampled);
+
+        const vk::Extent2D half = halfExtent(extent, 1);
+        m_ssaoRaw  = Image::createColorAttachment(*m_allocator, half, vk::Format::eR16G16Sfloat, vk::ImageUsageFlagBits::eSampled);
+        m_ssaoBlur = Image::createColorAttachment(*m_allocator, half, vk::Format::eR16G16Sfloat, vk::ImageUsageFlagBits::eSampled);
+
+        for (std::uint32_t i = 0; i < kBloomMipCount; ++i) {
+            const vk::Extent2D mipExt = halfExtent(extent, i + 1);
+            m_bloomMips[i] = Image::createColorAttachment(*m_allocator, mipExt, vk::Format::eR16G16B16A16Sfloat, vk::ImageUsageFlagBits::eSampled);
+        }
     }
 
     void createOffscreenTargets(vk::Extent2D extent) {
-        m_shadowMap = Image::createDepthAttachment(
+        m_shadowAtlas = Image::createDepthAttachment(
             *m_allocator,
-            vk::Extent2D{kShadowMapSize, kShadowMapSize},
+            vk::Extent2D{kShadowAtlasWidth, kShadowAtlasHeight},
             vk::Format::eD32Sfloat,
             true
         );
-        createHdrTarget(extent);
+        createResolutionTargets(extent);
     }
 
     void createDescriptors() {
-        // Set 0: Global Scene UBO + Shadow Map Sampler + GPU Bone Palette SSBO
+        // Set 0: Global Scene UBO + CSM Shadow Atlas + Bone Palette SSBO
         m_sceneLayout = DescriptorSetLayoutBuilder{}
             .addBinding(0, vk::DescriptorType::eUniformBuffer, vk::ShaderStageFlagBits::eVertex | vk::ShaderStageFlagBits::eFragment)
             .addBinding(1, vk::DescriptorType::eCombinedImageSampler, vk::ShaderStageFlagBits::eFragment)
             .addBinding(2, vk::DescriptorType::eStorageBuffer, vk::ShaderStageFlagBits::eVertex)
             .build(*m_ctx);
 
-        // Post-process Set 0: HDR Color texture
+        // Single-texture layout (Bloom Down/Up, SSAO raw, FXAA)
+        m_singleTexLayout = DescriptorSetLayoutBuilder{}
+            .addBinding(0, vk::DescriptorType::eCombinedImageSampler, vk::ShaderStageFlagBits::eFragment)
+            .build(*m_ctx);
+
+        // Two-texture layout (SSAO bilateral blur: raw AO + depth)
+        m_ssaoBlurLayout = DescriptorSetLayoutBuilder{}
+            .addBinding(0, vk::DescriptorType::eCombinedImageSampler, vk::ShaderStageFlagBits::eFragment)
+            .addBinding(1, vk::DescriptorType::eCombinedImageSampler, vk::ShaderStageFlagBits::eFragment)
+            .build(*m_ctx);
+
+        // Composite Post layout (HDR + Bloom + SSAO + Depth)
         m_postLayout = DescriptorSetLayoutBuilder{}
             .addBinding(0, vk::DescriptorType::eCombinedImageSampler, vk::ShaderStageFlagBits::eFragment)
+            .addBinding(1, vk::DescriptorType::eCombinedImageSampler, vk::ShaderStageFlagBits::eFragment)
+            .addBinding(2, vk::DescriptorType::eCombinedImageSampler, vk::ShaderStageFlagBits::eFragment)
+            .addBinding(3, vk::DescriptorType::eCombinedImageSampler, vk::ShaderStageFlagBits::eFragment)
             .build(*m_ctx);
 
         static constexpr std::array poolRatios{
             PoolSizeRatio{vk::DescriptorType::eUniformBuffer, 1.0f},
             PoolSizeRatio{vk::DescriptorType::eStorageBuffer, 1.0f},
-            PoolSizeRatio{vk::DescriptorType::eCombinedImageSampler, 2.0f},
+            PoolSizeRatio{vk::DescriptorType::eCombinedImageSampler, 4.0f},
         };
-        m_descriptorPool = DescriptorAllocator(*m_ctx, kMaxFramesInFlight + 4, poolRatios);
+        m_descriptorPool = DescriptorAllocator(*m_ctx, kMaxFramesInFlight + 24, poolRatios);
 
         m_sceneSets = m_descriptorPool.allocateMany(*m_sceneLayout, kMaxFramesInFlight);
         m_sceneUbos.reserve(kMaxFramesInFlight);
@@ -278,43 +552,82 @@ private:
             m_boneBuffers[i].writeSpan<Mat4>(identityBones);
             DescriptorWriter{}
                 .writeBuffer(0, m_sceneUbos[i])
-                .writeImage(1, m_shadowMap, m_shadowSampler, vk::ImageLayout::eShaderReadOnlyOptimal)
+                .writeImage(1, m_shadowAtlas, m_shadowSampler, vk::ImageLayout::eShaderReadOnlyOptimal)
                 .writeBuffer(2, m_boneBuffers[i], vk::DescriptorType::eStorageBuffer)
                 .update(*m_ctx, *m_sceneSets[i]);
         }
 
+        m_ssaoSet = m_descriptorPool.allocate(*m_singleTexLayout);
+        m_ssaoBlurSet = m_descriptorPool.allocate(*m_ssaoBlurLayout);
+        m_bloomDownSets = m_descriptorPool.allocateMany(*m_singleTexLayout, kBloomMipCount);
+        m_bloomUpSets = m_descriptorPool.allocateMany(*m_singleTexLayout, kBloomMipCount - 1);
         m_postSet = m_descriptorPool.allocate(*m_postLayout);
-        updatePostProcessDescriptor();
+        m_fxaaSet = m_descriptorPool.allocate(*m_singleTexLayout);
     }
 
-    void updatePostProcessDescriptor() {
+    void updateResolutionDescriptors() {
         DescriptorWriter{}
-            .writeImage(0, m_hdrColor, m_hdrSampler, vk::ImageLayout::eShaderReadOnlyOptimal)
+            .writeImage(0, m_swapchain->depthImageView(), m_nearestClampSampler, vk::ImageLayout::eDepthReadOnlyOptimal)
+            .update(*m_ctx, *m_ssaoSet);
+
+        DescriptorWriter{}
+            .writeImage(0, m_ssaoRaw, m_linearClampSampler, vk::ImageLayout::eShaderReadOnlyOptimal)
+            .writeImage(1, m_swapchain->depthImageView(), m_nearestClampSampler, vk::ImageLayout::eDepthReadOnlyOptimal)
+            .update(*m_ctx, *m_ssaoBlurSet);
+
+        for (std::uint32_t i = 0; i < kBloomMipCount; ++i) {
+            const Image& src = (i == 0) ? m_hdrColor : m_bloomMips[i - 1];
+            DescriptorWriter{}
+                .writeImage(0, src, m_linearClampSampler, vk::ImageLayout::eShaderReadOnlyOptimal)
+                .update(*m_ctx, *m_bloomDownSets[i]);
+        }
+        for (std::uint32_t i = 0; i + 1 < kBloomMipCount; ++i) {
+            DescriptorWriter{}
+                .writeImage(0, m_bloomMips[i + 1], m_linearClampSampler, vk::ImageLayout::eShaderReadOnlyOptimal)
+                .update(*m_ctx, *m_bloomUpSets[i]);
+        }
+
+        DescriptorWriter{}
+            .writeImage(0, m_hdrColor, m_linearClampSampler, vk::ImageLayout::eShaderReadOnlyOptimal)
+            .writeImage(1, m_bloomMips[0], m_linearClampSampler, vk::ImageLayout::eShaderReadOnlyOptimal)
+            .writeImage(2, m_ssaoBlur, m_linearClampSampler, vk::ImageLayout::eShaderReadOnlyOptimal)
+            .writeImage(3, m_swapchain->depthImageView(), m_nearestClampSampler, vk::ImageLayout::eDepthReadOnlyOptimal)
             .update(*m_ctx, *m_postSet);
+
+        DescriptorWriter{}
+            .writeImage(0, m_ldrColor, m_linearClampSampler, vk::ImageLayout::eShaderReadOnlyOptimal)
+            .update(*m_ctx, *m_fxaaSet);
     }
 
     void createPipelines(const std::filesystem::path& shaderDir) {
-        auto shadowVert = ShaderModule::fromFile(*m_ctx, shaderDir / "shadow.vert.spv");
-        auto pbrVert    = ShaderModule::fromFile(*m_ctx, shaderDir / "pbr.vert.spv");
-        auto pbrFrag    = ShaderModule::fromFile(*m_ctx, shaderDir / "pbr.frag.spv");
-        auto toneVert   = ShaderModule::fromFile(*m_ctx, shaderDir / "tonemap.vert.spv");
-        auto toneFrag   = ShaderModule::fromFile(*m_ctx, shaderDir / "tonemap.frag.spv");
-        auto vfxVert    = ShaderModule::fromFile(*m_ctx, shaderDir / "vfx.vert.spv");
-        auto vfxFrag    = ShaderModule::fromFile(*m_ctx, shaderDir / "vfx.frag.spv");
+        auto shadowVert    = ShaderModule::fromFile(*m_ctx, shaderDir / "shadow.vert.spv");
+        auto pbrVert       = ShaderModule::fromFile(*m_ctx, shaderDir / "pbr.vert.spv");
+        auto pbrFrag       = ShaderModule::fromFile(*m_ctx, shaderDir / "pbr.frag.spv");
+        auto skyVert       = ShaderModule::fromFile(*m_ctx, shaderDir / "sky.vert.spv");
+        auto skyFrag       = ShaderModule::fromFile(*m_ctx, shaderDir / "sky.frag.spv");
+        auto fullVert      = ShaderModule::fromFile(*m_ctx, shaderDir / "tonemap.vert.spv");
+        auto ssaoFrag      = ShaderModule::fromFile(*m_ctx, shaderDir / "ssao.frag.spv");
+        auto ssaoBlurFrag  = ShaderModule::fromFile(*m_ctx, shaderDir / "ssao_blur.frag.spv");
+        auto bloomDownFrag = ShaderModule::fromFile(*m_ctx, shaderDir / "bloom_downsample.frag.spv");
+        auto bloomUpFrag   = ShaderModule::fromFile(*m_ctx, shaderDir / "bloom_upsample.frag.spv");
+        auto toneFrag      = ShaderModule::fromFile(*m_ctx, shaderDir / "tonemap.frag.spv");
+        auto fxaaFrag      = ShaderModule::fromFile(*m_ctx, shaderDir / "fxaa.frag.spv");
+        auto vfxVert       = ShaderModule::fromFile(*m_ctx, shaderDir / "vfx.vert.spv");
+        auto vfxFrag       = ShaderModule::fromFile(*m_ctx, shaderDir / "vfx.frag.spv");
 
-        // 1. Shadow Map Pipeline (depth-only + GPU skinning via Set 0 BonePalette)
+        // 1. CSM Shadow Atlas Pipeline (double-sided so thin eaves/capes/plumes/weapons cast gap-free shadows!)
         m_shadowPipeline = GraphicsPipelineBuilder{}
             .setVertexShaderOnly(shadowVert)
             .setVertexType<PBRVertex>()
-            .setCullMode(vk::CullModeFlagBits::eFront, vk::FrontFace::eCounterClockwise)
+            .setCullMode(vk::CullModeFlagBits::eNone, vk::FrontFace::eCounterClockwise)
             .setDepthTest(true, true)
-            .setDepthBias(1.25f, 1.75f)
-            .setDepthFormat(m_shadowMap.format())
+            .setDepthBias(0.55f, 1.25f)
+            .setDepthFormat(m_shadowAtlas.format())
             .setDescriptorSetLayouts({*m_sceneLayout})
             .addPushConstantRange(vk::ShaderStageFlagBits::eVertex, sizeof(ShadowPush))
             .build(*m_ctx);
 
-        // 2. HDR PBR Pipeline (solid, double-sided for WoW hair cards / capes / thin armor)
+        // 2. HDR PBR Pipeline (solid, double-sided for foliage/capes/hair cards)
         m_pbrPipeline = GraphicsPipelineBuilder{}
             .setShaders(pbrVert, pbrFrag)
             .setVertexType<PBRVertex>()
@@ -326,7 +639,6 @@ private:
             .addPushConstantRange(vk::ShaderStageFlagBits::eVertex, sizeof(MeshPush))
             .build(*m_ctx);
 
-        // 2b. Optional Wireframe PBR Pipeline
         if (m_supportsWireframe) {
             m_pbrWireframePipeline = GraphicsPipelineBuilder{}
                 .setShaders(pbrVert, pbrFrag)
@@ -341,7 +653,17 @@ private:
                 .build(*m_ctx);
         }
 
-        // 2c. HDR Additive Combat VFX Pipeline (Weapon Ribbon Trails & Hit Spark Particles)
+        // 2b. Physical Rayleigh/Mie Sky Dome + Drifting FBM Clouds
+        m_skyPipeline = GraphicsPipelineBuilder{}
+            .setShaders(skyVert, skyFrag)
+            .setCullMode(vk::CullModeFlagBits::eNone)
+            .setDepthTest(true, false, vk::CompareOp::eLessOrEqual)
+            .setColorFormat(m_hdrColor.format())
+            .setDepthFormat(m_swapchain->depthFormat())
+            .setDescriptorSetLayouts({*m_sceneLayout})
+            .build(*m_ctx);
+
+        // 2c. Additive HDR Combat VFX (Weapon Ribbon Trails & Sparks)
         m_vfxPipeline = GraphicsPipelineBuilder{}
             .setShaders(vfxVert, vfxFrag)
             .setVertexType<VfxVertex>()
@@ -353,14 +675,64 @@ private:
             .setDescriptorSetLayouts({*m_sceneLayout})
             .build(*m_ctx);
 
-        // 3. Fullscreen ToneMap Post-Processing Pipeline (vertex-less fullscreen triangle)
+        // 3. Half-Res SSAO
+        m_ssaoPipeline = GraphicsPipelineBuilder{}
+            .setShaders(fullVert, ssaoFrag)
+            .setCullMode(vk::CullModeFlagBits::eNone)
+            .setDepthTest(false, false)
+            .setColorFormat(m_ssaoRaw.format())
+            .setDescriptorSetLayouts({*m_sceneLayout, *m_singleTexLayout})
+            .addPushConstantRange(vk::ShaderStageFlagBits::eFragment, sizeof(SsaoPush))
+            .build(*m_ctx);
+
+        // 4. SSAO Bilateral Blur
+        m_ssaoBlurPipeline = GraphicsPipelineBuilder{}
+            .setShaders(fullVert, ssaoBlurFrag)
+            .setCullMode(vk::CullModeFlagBits::eNone)
+            .setDepthTest(false, false)
+            .setColorFormat(m_ssaoBlur.format())
+            .setDescriptorSetLayouts({*m_ssaoBlurLayout})
+            .build(*m_ctx);
+
+        // 5. Dual-Kawase Bloom Downsample
+        m_bloomDownPipeline = GraphicsPipelineBuilder{}
+            .setShaders(fullVert, bloomDownFrag)
+            .setCullMode(vk::CullModeFlagBits::eNone)
+            .setDepthTest(false, false)
+            .setColorFormat(m_bloomMips[0].format())
+            .setDescriptorSetLayouts({*m_singleTexLayout})
+            .addPushConstantRange(vk::ShaderStageFlagBits::eFragment, sizeof(BloomDownPush))
+            .build(*m_ctx);
+
+        // 6. Dual-Kawase Bloom Additive Upsample
+        m_bloomUpPipeline = GraphicsPipelineBuilder{}
+            .setShaders(fullVert, bloomUpFrag)
+            .setCullMode(vk::CullModeFlagBits::eNone)
+            .setDepthTest(false, false)
+            .setBlending(BlendMode::Additive)
+            .setColorFormat(m_bloomMips[0].format())
+            .setDescriptorSetLayouts({*m_singleTexLayout})
+            .addPushConstantRange(vk::ShaderStageFlagBits::eFragment, sizeof(BloomUpPush))
+            .build(*m_ctx);
+
+        // 7. Cinematic Post Composite (SSAO + God-Rays + Bloom + CA + ACES/AgX + Color Grade)
         m_toneMapPipeline = GraphicsPipelineBuilder{}
-            .setShaders(toneVert, toneFrag)
+            .setShaders(fullVert, toneFrag)
+            .setCullMode(vk::CullModeFlagBits::eNone)
+            .setDepthTest(false, false)
+            .setColorFormat(m_ldrColor.format())
+            .setDescriptorSetLayouts({*m_sceneLayout, *m_postLayout})
+            .addPushConstantRange(vk::ShaderStageFlagBits::eFragment, sizeof(ToneMapPush))
+            .build(*m_ctx);
+
+        // 8. FXAA 3.11 Edge Anti-Aliasing -> Swapchain (BGRA8_SRGB)
+        m_fxaaPipeline = GraphicsPipelineBuilder{}
+            .setShaders(fullVert, fxaaFrag)
             .setCullMode(vk::CullModeFlagBits::eNone)
             .setDepthTest(false, false)
             .setColorFormat(m_swapchain->colorFormat())
-            .setDescriptorSetLayouts({*m_postLayout})
-            .addPushConstantRange(vk::ShaderStageFlagBits::eFragment, sizeof(ToneMapPush))
+            .setDescriptorSetLayouts({*m_singleTexLayout})
+            .addPushConstantRange(vk::ShaderStageFlagBits::eFragment, sizeof(FxaaPush))
             .build(*m_ctx);
     }
 
@@ -374,17 +746,31 @@ private:
         });
     }
 
-    Mat4 computeSunLightSpaceMatrix() const noexcept {
+    std::array<Mat4, 3> computeCascadeMatrices() const noexcept {
         const Vec3 sunDir = computeSunDirection();
-        const float r = std::clamp(m_settings.shadowRadius, 6.0f, 300.0f);
         const Vec3 focus = m_settings.shadowFocus;
-        const Vec3 lightPos = focus + sunDir * (r * 1.8f);
-        const Mat4 lightView = Mat4::lookAt(lightPos, focus, {0.0f, 1.0f, 0.0f});
-        const Mat4 lightProj = Mat4::orthoVulkan(-r, r, -r, r, 1.0f, r * 4.5f);
-        return lightProj * lightView;
+        const float base = std::clamp(m_settings.shadowRadius, 12.0f, 120.0f);
+        const std::array<float, 3> radii{base * 0.34f, base * 1.05f, base * 2.85f};
+        const std::array<float, 3> resolutions{2048.0f, 1024.0f, 1024.0f};
+        std::array<Mat4, 3> out{};
+        const Vec3 up = (std::abs(sunDir.y) > 0.96f) ? Vec3{0.0f, 0.0f, 1.0f} : Vec3{0.0f, 1.0f, 0.0f};
+
+        for (int i = 0; i < 3; ++i) {
+            const float r = radii[i];
+            const float pullback = std::max(85.0f, r * 3.0f);
+            // Origin-centered light view + texel-snapped ortho bounds eliminates shadow shimmering!
+            const Mat4 lightView = Mat4::lookAt(sunDir * pullback, {0.0f, 0.0f, 0.0f}, up);
+            const float fx = lightView.at(0, 0) * focus.x + lightView.at(1, 0) * focus.y + lightView.at(2, 0) * focus.z;
+            const float fy = lightView.at(0, 1) * focus.x + lightView.at(1, 1) * focus.y + lightView.at(2, 1) * focus.z;
+            const float texelWorld = (2.0f * r) / resolutions[i];
+            const float snapX = std::floor(fx / texelWorld) * texelWorld;
+            const float snapY = std::floor(fy / texelWorld) * texelWorld;
+            const Mat4 lightProj = Mat4::orthoVulkan(snapX - r, snapX + r, snapY - r, snapY + r, 1.0f, pullback + r * 3.5f);
+            out[i] = lightProj * lightView;
+        }
+        return out;
     }
 
-    // Gribb-Hartmann 6-plane frustum extraction for Vulkan [0, 1] depth clip space
     void extractFrustumPlanes(const Mat4& vp) noexcept {
         auto row = [&](int r) noexcept -> Vec4 {
             return {vp.at(0, r), vp.at(1, r), vp.at(2, r), vp.at(3, r)};
@@ -395,20 +781,18 @@ private:
             const float inv = (len > 1e-6f) ? (1.0f / len) : 1.0f;
             return {v.x * inv, v.y * inv, v.z * inv, v.w * inv};
         };
-        m_frustumPlanes[0] = makePlane({r3.x + r0.x, r3.y + r0.y, r3.z + r0.z, r3.w + r0.w}); // Left
-        m_frustumPlanes[1] = makePlane({r3.x - r0.x, r3.y - r0.y, r3.z - r0.z, r3.w - r0.w}); // Right
-        m_frustumPlanes[2] = makePlane({r3.x + r1.x, r3.y + r1.y, r3.z + r1.z, r3.w + r1.w}); // Bottom
-        m_frustumPlanes[3] = makePlane({r3.x - r1.x, r3.y - r1.y, r3.z - r1.z, r3.w - r1.w}); // Top
-        m_frustumPlanes[4] = makePlane({r2.x,        r2.y,        r2.z,        r2.w});        // Near (z >= 0)
-        m_frustumPlanes[5] = makePlane({r3.x - r2.x, r3.y - r2.y, r3.z - r2.z, r3.w - r2.w}); // Far  (z <= w)
+        m_frustumPlanes[0] = makePlane({r3.x + r0.x, r3.y + r0.y, r3.z + r0.z, r3.w + r0.w});
+        m_frustumPlanes[1] = makePlane({r3.x - r0.x, r3.y - r0.y, r3.z - r0.z, r3.w - r0.w});
+        m_frustumPlanes[2] = makePlane({r3.x + r1.x, r3.y + r1.y, r3.z + r1.z, r3.w + r1.w});
+        m_frustumPlanes[3] = makePlane({r3.x - r1.x, r3.y - r1.y, r3.z - r1.z, r3.w - r1.w});
+        m_frustumPlanes[4] = makePlane({r2.x,        r2.y,        r2.z,        r2.w});
+        m_frustumPlanes[5] = makePlane({r3.x - r2.x, r3.y - r2.y, r3.z - r2.z, r3.w - r2.w});
     }
 
     bool isWorldAabbVisible(const AABB& localBounds, const Mat4& worldMat) const noexcept {
         if (!m_settings.enableFrustumCulling) return true;
         const Vec3 c = localBounds.center();
         const Vec3 e = localBounds.extents();
-
-        // Transform AABB center and compute conservative world-space extents
         const Vec3 wc{
             worldMat.at(0, 0) * c.x + worldMat.at(1, 0) * c.y + worldMat.at(2, 0) * c.z + worldMat.at(3, 0),
             worldMat.at(0, 1) * c.x + worldMat.at(1, 1) * c.y + worldMat.at(2, 1) * c.z + worldMat.at(3, 1),
@@ -419,7 +803,6 @@ private:
             std::abs(worldMat.at(0, 1)) * e.x + std::abs(worldMat.at(1, 1)) * e.y + std::abs(worldMat.at(2, 1)) * e.z,
             std::abs(worldMat.at(0, 2)) * e.x + std::abs(worldMat.at(1, 2)) * e.y + std::abs(worldMat.at(2, 2)) * e.z,
         };
-
         for (const auto& p : m_frustumPlanes) {
             const float dist = p.x * wc.x + p.y * wc.y + p.z * wc.z + p.w;
             const float radius = std::abs(p.x) * we.x + std::abs(p.y) * we.y + std::abs(p.z) * we.z;
@@ -432,15 +815,26 @@ private:
         std::uint32_t frameIndex,
         const Scene& scene,
         const CameraData& camera,
-        const Mat4& lightSpace
+        const std::array<Mat4, 3>& cascades,
+        float elapsedTimeSec
     ) {
+        const Mat4 vp = camera.proj * camera.view;
         GpuSceneUBO ubo{};
         ubo.view = camera.view;
         ubo.proj = camera.proj;
-        ubo.lightSpaceMatrix = lightSpace;
+        ubo.viewProj = vp;
+        ubo.invViewProj = Mat4::inverse(vp);
+        ubo.invProj = Mat4::inverse(camera.proj);
+        ubo.lightSpaceMatrices = cascades;
+        const float base = std::clamp(m_settings.shadowRadius, 12.0f, 120.0f);
+        ubo.cascadeSplits = {base * 0.34f * 1.15f, base * 1.05f * 1.15f, base * 2.85f * 1.15f, m_settings.shadowSoftness};
         ubo.cameraPos = {camera.position, m_settings.ambientStrength};
         ubo.sunDirection = {computeSunDirection(), m_settings.shadowBias};
         ubo.sunColorIntensity = {m_settings.sunColor, m_settings.sunIntensity};
+        ubo.skyZenithColor = {m_settings.skyZenithColor, m_settings.cloudCoverage};
+        ubo.skyHorizonColor = {m_settings.skyHorizonColor, elapsedTimeSec};
+        ubo.fogColorDensity = {m_settings.fogColor, m_settings.enableFog ? m_settings.fogDensity : 0.0f};
+        ubo.fogHeightParams = {m_settings.fogBaseHeight, m_settings.fogHeightFalloff, m_settings.fogMieScatter, m_settings.enableGodRays ? m_settings.godRayWeight : 0.0f};
 
         std::uint32_t pointCount = 0;
         scene.forEachLight([&](Entity, const TransformComponent& tr, const LightComponent& light) {
@@ -454,12 +848,8 @@ private:
         ubo.params = {
             static_cast<float>(pointCount),
             m_settings.enableShadows ? 1.0f : 0.0f,
-            0.0f,
-            0.0f,
-        };
-        ubo.fogColorDensity = {
-            m_settings.fogColor,
-            m_settings.enableFog ? m_settings.fogDensity : 0.0f,
+            m_settings.iblStrength,
+            m_settings.exposure,
         };
         m_sceneUbos[frameIndex].write(ubo);
     }
@@ -484,51 +874,55 @@ private:
         return {0u, 0u};
     }
 
-    void recordShadowPass(
+    void recordShadowAtlasPass(
         const vk::raii::CommandBuffer& cmd,
         const FrameContext& frame,
         const Scene& scene,
-        const Mat4& lightSpace
+        const std::array<Mat4, 3>& cascades
     ) const {
         vk::RenderingAttachmentInfo depthAttachment{
-            .imageView = m_shadowMap.view(),
+            .imageView = m_shadowAtlas.view(),
             .imageLayout = vk::ImageLayout::eDepthAttachmentOptimal,
             .loadOp = vk::AttachmentLoadOp::eClear,
             .storeOp = vk::AttachmentStoreOp::eStore,
             .clearValue = vk::ClearValue{vk::ClearDepthStencilValue{1.0f, 0}},
         };
         vk::RenderingInfo renderingInfo{
-            .renderArea = vk::Rect2D{{0, 0}, {kShadowMapSize, kShadowMapSize}},
+            .renderArea = vk::Rect2D{{0, 0}, {kShadowAtlasWidth, kShadowAtlasHeight}},
             .layerCount = 1,
             .colorAttachmentCount = 0,
             .pDepthAttachment = &depthAttachment,
         };
         cmd.beginRendering(renderingInfo);
 
-        cmd.setViewport(0, vk::Viewport{
-            .x = 0.0f, .y = 0.0f,
-            .width = static_cast<float>(kShadowMapSize),
-            .height = static_cast<float>(kShadowMapSize),
-            .minDepth = 0.0f, .maxDepth = 1.0f,
-        });
-        cmd.setScissor(0, vk::Rect2D{{0, 0}, {kShadowMapSize, kShadowMapSize}});
-
         if (m_settings.enableShadows) {
             m_shadowPipeline.bind(cmd);
             m_shadowPipeline.bindDescriptorSet(cmd, *m_sceneSets[frame.frameIndex], 0);
-            scene.forEachRenderable([&](Entity, const Mat4& worldMat, const MeshRendererComponent& mr) {
-                if (!mr.castShadow) return;
-                const auto [boneOffset, boneCount] = boneSliceFor(mr.skeletonEntity);
-                const ShadowPush push{
-                    .lightMvp = lightSpace * worldMat,
-                    .boneOffset = boneOffset,
-                    .boneCount = boneCount,
-                };
-                m_shadowPipeline.pushConstants(cmd, vk::ShaderStageFlagBits::eVertex, push);
-                m_assets->mesh(mr.mesh).bindAndDraw(cmd);
-            });
-        }
 
+            struct CascadeRect { float x, y, w, h; };
+            static constexpr std::array<CascadeRect, 3> kRects{{
+                {   0.0f,    0.0f, 2048.0f, 2048.0f}, // Cascade 0 (near)
+                {2048.0f,    0.0f, 1024.0f, 1024.0f}, // Cascade 1 (mid)
+                {2048.0f, 1024.0f, 1024.0f, 1024.0f}, // Cascade 2 (far)
+            }};
+
+            for (int c = 0; c < 3; ++c) {
+                const auto& r = kRects[c];
+                cmd.setViewport(0, vk::Viewport{r.x, r.y, r.w, r.h, 0.0f, 1.0f});
+                cmd.setScissor(0, vk::Rect2D{
+                    {static_cast<std::int32_t>(r.x), static_cast<std::int32_t>(r.y)},
+                    {static_cast<std::uint32_t>(r.w), static_cast<std::uint32_t>(r.h)},
+                });
+                const Mat4& lightSpace = cascades[c];
+                scene.forEachRenderable([&](Entity, const Mat4& worldMat, const MeshRendererComponent& mr) {
+                    if (!mr.castShadow) return;
+                    const auto [boneOffset, boneCount] = boneSliceFor(mr.skeletonEntity);
+                    const ShadowPush push{.lightMvp = lightSpace * worldMat, .boneOffset = boneOffset, .boneCount = boneCount};
+                    m_shadowPipeline.pushConstants(cmd, vk::ShaderStageFlagBits::eVertex, push);
+                    m_assets->mesh(mr.mesh).bindAndDraw(cmd);
+                });
+            }
+        }
         cmd.endRendering();
     }
 
@@ -546,7 +940,7 @@ private:
             .imageView = m_swapchain->depthImageView(),
             .imageLayout = vk::ImageLayout::eDepthAttachmentOptimal,
             .loadOp = vk::AttachmentLoadOp::eClear,
-            .storeOp = vk::AttachmentStoreOp::eDontCare,
+            .storeOp = vk::AttachmentStoreOp::eStore, // KEEP depth for SSAO & Volumetric God-Rays!
             .clearValue = vk::ClearValue{vk::ClearDepthStencilValue{1.0f, 0}},
         };
         vk::RenderingInfo renderingInfo{
@@ -557,19 +951,10 @@ private:
             .pDepthAttachment = &depthAttachment,
         };
         cmd.beginRendering(renderingInfo);
-
-        cmd.setViewport(0, vk::Viewport{
-            .x = 0.0f, .y = 0.0f,
-            .width = static_cast<float>(frame.extent.width),
-            .height = static_cast<float>(frame.extent.height),
-            .minDepth = 0.0f, .maxDepth = 1.0f,
-        });
+        cmd.setViewport(0, vk::Viewport{0.0f, 0.0f, static_cast<float>(frame.extent.width), static_cast<float>(frame.extent.height), 0.0f, 1.0f});
         cmd.setScissor(0, vk::Rect2D{{0, 0}, frame.extent});
 
-        const Pipeline& activePipe = (m_settings.wireframe && m_supportsWireframe)
-            ? m_pbrWireframePipeline
-            : m_pbrPipeline;
-
+        const Pipeline& activePipe = (m_settings.wireframe && m_supportsWireframe) ? m_pbrWireframePipeline : m_pbrPipeline;
         activePipe.bind(cmd);
         activePipe.bindDescriptorSet(cmd, *m_sceneSets[frame.frameIndex], 0);
 
@@ -578,27 +963,26 @@ private:
         scene.forEachRenderable([&](Entity, const Mat4& worldMat, const MeshRendererComponent& mr) {
             const auto& mesh = m_assets->mesh(mr.mesh);
             const auto [boneOffset, boneCount] = boneSliceFor(mr.skeletonEntity);
-
-            // Cull off-screen static meshes using transformed world AABB
             if (boneCount == 0 && !isWorldAabbVisible(mesh.bounds, worldMat)) {
                 ++m_lastCulledMeshes;
                 return;
             }
-
             const auto& mat = m_assets->material(mr.material);
             activePipe.bindDescriptorSet(cmd, *mat.descriptorSet, 1);
-
-            const MeshPush push{
-                .model = worldMat,
-                .boneOffset = boneOffset,
-                .boneCount = boneCount,
-            };
+            const MeshPush push{.model = worldMat, .boneOffset = boneOffset, .boneCount = boneCount};
             activePipe.pushConstants(cmd, vk::ShaderStageFlagBits::eVertex, push);
             mesh.bindAndDraw(cmd);
             ++m_lastDrawnMeshes;
         });
 
-        // Additive HDR Combat VFX (Weapon Ribbon Trails + Hit Sparks) rendered straight into HDR target!
+        // Draw Physical Rayleigh/Mie Sky Dome + Drifting FBM Clouds behind geometry
+        if (m_settings.enableSkyDome && !m_settings.wireframe) {
+            m_skyPipeline.bind(cmd);
+            m_skyPipeline.bindDescriptorSet(cmd, *m_sceneSets[frame.frameIndex], 0);
+            cmd.draw(3, 1, 0, 0);
+        }
+
+        // Draw Additive HDR Combat VFX (Weapon Ribbon Trails + Hit Sparks)
         if (m_lastVfxVertexCount > 0) {
             m_vfxPipeline.bind(cmd);
             m_vfxPipeline.bindDescriptorSet(cmd, *m_sceneSets[frame.frameIndex], 0);
@@ -611,7 +995,120 @@ private:
         cmd.endRendering();
     }
 
+    void recordFullscreenPass(
+        const vk::raii::CommandBuffer& cmd,
+        const Image& dst,
+        vk::AttachmentLoadOp loadOp = vk::AttachmentLoadOp::eDontCare
+    ) const {
+        vk::RenderingAttachmentInfo colorAttachment{
+            .imageView = dst.view(),
+            .imageLayout = vk::ImageLayout::eColorAttachmentOptimal,
+            .loadOp = loadOp,
+            .storeOp = vk::AttachmentStoreOp::eStore,
+        };
+        const vk::Extent2D ext = dst.extent2D();
+        vk::RenderingInfo renderingInfo{
+            .renderArea = vk::Rect2D{{0, 0}, ext},
+            .layerCount = 1,
+            .colorAttachmentCount = 1,
+            .pColorAttachments = &colorAttachment,
+        };
+        cmd.beginRendering(renderingInfo);
+        cmd.setViewport(0, vk::Viewport{0.0f, 0.0f, static_cast<float>(ext.width), static_cast<float>(ext.height), 0.0f, 1.0f});
+        cmd.setScissor(0, vk::Rect2D{{0, 0}, ext});
+    }
+
+    void recordSsaoPass(const vk::raii::CommandBuffer& cmd, const FrameContext& frame) const {
+        recordFullscreenPass(cmd, m_ssaoRaw);
+        m_ssaoPipeline.bind(cmd);
+        m_ssaoPipeline.bindDescriptorSet(cmd, *m_sceneSets[frame.frameIndex], 0);
+        m_ssaoPipeline.bindDescriptorSet(cmd, *m_ssaoSet, 1);
+        const SsaoPush push{
+            .radius = m_settings.ssaoRadius,
+            .bias = m_settings.ssaoBias,
+            .intensity = m_settings.ssaoIntensity,
+            .enabled = m_settings.enableSsao ? 1.0f : 0.0f,
+        };
+        m_ssaoPipeline.pushConstants(cmd, vk::ShaderStageFlagBits::eFragment, push);
+        cmd.draw(3, 1, 0, 0);
+        cmd.endRendering();
+    }
+
+    void recordSsaoBlurPass(const vk::raii::CommandBuffer& cmd) const {
+        recordFullscreenPass(cmd, m_ssaoBlur);
+        m_ssaoBlurPipeline.bind(cmd);
+        m_ssaoBlurPipeline.bindDescriptorSet(cmd, *m_ssaoBlurSet, 0);
+        cmd.draw(3, 1, 0, 0);
+        cmd.endRendering();
+    }
+
+    void recordBloomDownPass(const vk::raii::CommandBuffer& cmd, std::uint32_t mipIdx) const {
+        recordFullscreenPass(cmd, m_bloomMips[mipIdx]);
+        const Image& src = (mipIdx == 0) ? m_hdrColor : m_bloomMips[mipIdx - 1];
+        const vk::Extent2D sExt = src.extent2D();
+        m_bloomDownPipeline.bind(cmd);
+        m_bloomDownPipeline.bindDescriptorSet(cmd, *m_bloomDownSets[mipIdx], 0);
+        const BloomDownPush push{
+            .srcTexelSize = {1.0f / static_cast<float>(std::max(1u, sExt.width)), 1.0f / static_cast<float>(std::max(1u, sExt.height))},
+            .threshold = m_settings.bloomThreshold,
+            .knee = m_settings.bloomKnee,
+            .isFirstMip = (mipIdx == 0) ? 1u : 0u,
+            .enabled = m_settings.enableBloom ? 1u : 0u,
+        };
+        m_bloomDownPipeline.pushConstants(cmd, vk::ShaderStageFlagBits::eFragment, push);
+        cmd.draw(3, 1, 0, 0);
+        cmd.endRendering();
+    }
+
+    void recordBloomUpPass(const vk::raii::CommandBuffer& cmd, std::uint32_t dstIdx) const {
+        recordFullscreenPass(cmd, m_bloomMips[dstIdx], vk::AttachmentLoadOp::eLoad);
+        if (m_settings.enableBloom) {
+            const vk::Extent2D sExt = m_bloomMips[dstIdx + 1].extent2D();
+            m_bloomUpPipeline.bind(cmd);
+            m_bloomUpPipeline.bindDescriptorSet(cmd, *m_bloomUpSets[dstIdx], 0);
+            const BloomUpPush push{
+                .srcTexelSize = {1.0f / static_cast<float>(std::max(1u, sExt.width)), 1.0f / static_cast<float>(std::max(1u, sExt.height))},
+                .filterRadius = m_settings.bloomRadius,
+            };
+            m_bloomUpPipeline.pushConstants(cmd, vk::ShaderStageFlagBits::eFragment, push);
+            cmd.draw(3, 1, 0, 0);
+        }
+        cmd.endRendering();
+    }
+
     void recordToneMapPass(const vk::raii::CommandBuffer& cmd, const FrameContext& frame) const {
+        recordFullscreenPass(cmd, m_ldrColor);
+        m_toneMapPipeline.bind(cmd);
+        m_toneMapPipeline.bindDescriptorSet(cmd, *m_sceneSets[frame.frameIndex], 0);
+        m_toneMapPipeline.bindDescriptorSet(cmd, *m_postSet, 1);
+
+        std::uint32_t flags = 0;
+        if (m_settings.enableToneMapping) flags |= 1u;
+        if (m_settings.enableVignette)    flags |= 2u;
+        if (m_settings.enableBloom)       flags |= 4u;
+        if (m_settings.enableSsao)        flags |= 8u;
+        if (m_settings.enableGodRays)     flags |= 16u;
+
+        const ToneMapPush push{
+            .exposure = m_settings.exposure,
+            .bloomIntensity = m_settings.bloomIntensity,
+            .ssaoIntensity = m_settings.ssaoIntensity,
+            .contrast = m_settings.contrast,
+            .saturation = m_settings.saturation,
+            .colorTempShift = m_settings.colorTempShift,
+            .vignetteStrength = m_settings.vignetteStrength,
+            .filmGrain = m_settings.filmGrain,
+            .chromaticAberration = m_settings.chromaticAberration + m_settings.dynamicChromaticBoost,
+            .godRayWeight = m_settings.godRayWeight,
+            .toneMapper = static_cast<std::uint32_t>(std::clamp(m_settings.toneMapper, 0, 2)),
+            .flags = flags,
+        };
+        m_toneMapPipeline.pushConstants(cmd, vk::ShaderStageFlagBits::eFragment, push);
+        cmd.draw(3, 1, 0, 0);
+        cmd.endRendering();
+    }
+
+    void recordFxaaPass(const vk::raii::CommandBuffer& cmd, const FrameContext& frame) const {
         vk::RenderingAttachmentInfo colorAttachment{
             .imageView = m_swapchain->imageView(frame.imageIndex),
             .imageLayout = vk::ImageLayout::eColorAttachmentOptimal,
@@ -625,26 +1122,17 @@ private:
             .pColorAttachments = &colorAttachment,
         };
         cmd.beginRendering(renderingInfo);
-
-        cmd.setViewport(0, vk::Viewport{
-            .x = 0.0f, .y = 0.0f,
-            .width = static_cast<float>(frame.extent.width),
-            .height = static_cast<float>(frame.extent.height),
-            .minDepth = 0.0f, .maxDepth = 1.0f,
-        });
+        cmd.setViewport(0, vk::Viewport{0.0f, 0.0f, static_cast<float>(frame.extent.width), static_cast<float>(frame.extent.height), 0.0f, 1.0f});
         cmd.setScissor(0, vk::Rect2D{{0, 0}, frame.extent});
 
-        m_toneMapPipeline.bind(cmd);
-        m_toneMapPipeline.bindDescriptorSet(cmd, *m_postSet, 0);
-
-        const ToneMapPush push{
-            .exposure = m_settings.exposure,
-            .enableToneMapping = m_settings.enableToneMapping ? 1u : 0u,
-            .enableVignette = m_settings.enableVignette ? 1u : 0u,
+        m_fxaaPipeline.bind(cmd);
+        m_fxaaPipeline.bindDescriptorSet(cmd, *m_fxaaSet, 0);
+        const FxaaPush push{
+            .texelSize = {1.0f / static_cast<float>(std::max(1u, frame.extent.width)), 1.0f / static_cast<float>(std::max(1u, frame.extent.height))},
+            .enabled = m_settings.enableFxaa ? 1u : 0u,
         };
-        m_toneMapPipeline.pushConstants(cmd, vk::ShaderStageFlagBits::eFragment, push);
+        m_fxaaPipeline.pushConstants(cmd, vk::ShaderStageFlagBits::eFragment, push);
         cmd.draw(3, 1, 0, 0);
-
         cmd.endRendering();
     }
 
@@ -654,26 +1142,46 @@ private:
     const AssetManager* m_assets = nullptr;
 
     Sampler m_shadowSampler;
-    Sampler m_hdrSampler;
-    Image m_shadowMap;
+    Sampler m_linearClampSampler;
+    Sampler m_nearestClampSampler;
+    Image m_shadowAtlas;
     Image m_hdrColor;
+    Image m_ldrColor;
+    Image m_ssaoRaw;
+    Image m_ssaoBlur;
+    std::array<Image, kBloomMipCount> m_bloomMips{};
 
     vk::raii::DescriptorSetLayout m_sceneLayout{nullptr};
+    vk::raii::DescriptorSetLayout m_singleTexLayout{nullptr};
+    vk::raii::DescriptorSetLayout m_ssaoBlurLayout{nullptr};
     vk::raii::DescriptorSetLayout m_postLayout{nullptr};
     DescriptorAllocator m_descriptorPool;
+
     std::vector<vk::raii::DescriptorSet> m_sceneSets;
     std::vector<Buffer> m_sceneUbos;
     std::vector<Buffer> m_boneBuffers;
     std::vector<Buffer> m_vfxBuffers;
     std::uint32_t m_lastVfxVertexCount = 0;
     std::unordered_map<std::uint32_t, std::pair<std::uint32_t, std::uint32_t>> m_entityBoneSlices;
+
+    vk::raii::DescriptorSet m_ssaoSet{nullptr};
+    vk::raii::DescriptorSet m_ssaoBlurSet{nullptr};
+    std::vector<vk::raii::DescriptorSet> m_bloomDownSets;
+    std::vector<vk::raii::DescriptorSet> m_bloomUpSets;
     vk::raii::DescriptorSet m_postSet{nullptr};
+    vk::raii::DescriptorSet m_fxaaSet{nullptr};
 
     Pipeline m_shadowPipeline;
     Pipeline m_pbrPipeline;
     Pipeline m_pbrWireframePipeline;
+    Pipeline m_skyPipeline;
     Pipeline m_vfxPipeline;
+    Pipeline m_ssaoPipeline;
+    Pipeline m_ssaoBlurPipeline;
+    Pipeline m_bloomDownPipeline;
+    Pipeline m_bloomUpPipeline;
     Pipeline m_toneMapPipeline;
+    Pipeline m_fxaaPipeline;
     bool m_supportsWireframe = false;
 
     PbrRenderSettings m_settings{};

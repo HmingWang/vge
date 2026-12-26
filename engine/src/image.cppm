@@ -324,6 +324,16 @@ public:
         });
     }
 
+    static Sampler createClampNearest(const Context& ctx) {
+        return Sampler(ctx, SamplerConfig{
+            .magFilter = vk::Filter::eNearest,
+            .minFilter = vk::Filter::eNearest,
+            .mipmapMode = vk::SamplerMipmapMode::eNearest,
+            .addressMode = vk::SamplerAddressMode::eClampToEdge,
+            .enableAnisotropy = false,
+        });
+    }
+
     static Sampler createShadowSampler(const Context& ctx) {
         return Sampler(ctx, SamplerConfig{
             .magFilter = vk::Filter::eLinear,

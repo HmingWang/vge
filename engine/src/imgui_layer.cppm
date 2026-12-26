@@ -120,19 +120,28 @@ private:
         s.ItemSpacing = ImVec2(8.0f, 5.0f);
 
         auto& c = s.Colors;
-        c[ImGuiCol_WindowBg]         = ImVec4(0.09f, 0.10f, 0.13f, 0.92f);
-        c[ImGuiCol_Header]           = ImVec4(0.18f, 0.25f, 0.36f, 0.85f);
-        c[ImGuiCol_HeaderHovered]    = ImVec4(0.24f, 0.36f, 0.54f, 0.95f);
-        c[ImGuiCol_HeaderActive]     = ImVec4(0.28f, 0.44f, 0.68f, 1.00f);
-        c[ImGuiCol_TitleBg]          = ImVec4(0.07f, 0.08f, 0.11f, 1.00f);
-        c[ImGuiCol_TitleBgActive]    = ImVec4(0.13f, 0.18f, 0.27f, 1.00f);
-        c[ImGuiCol_Button]           = ImVec4(0.18f, 0.27f, 0.40f, 0.90f);
-        c[ImGuiCol_ButtonHovered]    = ImVec4(0.25f, 0.39f, 0.58f, 1.00f);
-        c[ImGuiCol_ButtonActive]     = ImVec4(0.30f, 0.48f, 0.72f, 1.00f);
-        c[ImGuiCol_FrameBg]          = ImVec4(0.14f, 0.16f, 0.21f, 1.00f);
-        c[ImGuiCol_FrameBgHovered]   = ImVec4(0.19f, 0.23f, 0.31f, 1.00f);
-        c[ImGuiCol_SliderGrab]       = ImVec4(0.35f, 0.58f, 0.92f, 1.00f);
-        c[ImGuiCol_CheckMark]        = ImVec4(0.42f, 0.68f, 1.00f, 1.00f);
+        // Unreal Engine 5 Obsidian + Imperial Gold Wuxia Studio Theme
+        c[ImGuiCol_WindowBg]         = ImVec4(0.055f, 0.060f, 0.075f, 0.94f);
+        c[ImGuiCol_ChildBg]          = ImVec4(0.070f, 0.076f, 0.095f, 0.85f);
+        c[ImGuiCol_Border]           = ImVec4(0.46f, 0.36f, 0.18f, 0.48f);
+        c[ImGuiCol_Header]           = ImVec4(0.18f, 0.16f, 0.13f, 0.92f);
+        c[ImGuiCol_HeaderHovered]    = ImVec4(0.32f, 0.26f, 0.15f, 0.95f);
+        c[ImGuiCol_HeaderActive]     = ImVec4(0.48f, 0.36f, 0.16f, 1.00f);
+        c[ImGuiCol_TitleBg]          = ImVec4(0.045f, 0.048f, 0.060f, 1.00f);
+        c[ImGuiCol_TitleBgActive]    = ImVec4(0.12f, 0.10f, 0.07f, 1.00f);
+        c[ImGuiCol_MenuBarBg]        = ImVec4(0.045f, 0.048f, 0.062f, 1.00f);
+        c[ImGuiCol_Tab]              = ImVec4(0.11f, 0.11f, 0.14f, 0.92f);
+        c[ImGuiCol_TabHovered]       = ImVec4(0.42f, 0.33f, 0.16f, 0.95f);
+        c[ImGuiCol_TabSelected]      = ImVec4(0.58f, 0.43f, 0.17f, 1.00f);
+        c[ImGuiCol_Button]           = ImVec4(0.16f, 0.15f, 0.13f, 0.92f);
+        c[ImGuiCol_ButtonHovered]    = ImVec4(0.36f, 0.28f, 0.15f, 1.00f);
+        c[ImGuiCol_ButtonActive]     = ImVec4(0.56f, 0.42f, 0.16f, 1.00f);
+        c[ImGuiCol_FrameBg]          = ImVec4(0.11f, 0.12f, 0.15f, 1.00f);
+        c[ImGuiCol_FrameBgHovered]   = ImVec4(0.18f, 0.18f, 0.22f, 1.00f);
+        c[ImGuiCol_SliderGrab]       = ImVec4(0.86f, 0.66f, 0.24f, 1.00f);
+        c[ImGuiCol_SliderGrabActive] = ImVec4(1.00f, 0.80f, 0.34f, 1.00f);
+        c[ImGuiCol_CheckMark]        = ImVec4(0.95f, 0.76f, 0.30f, 1.00f);
+        c[ImGuiCol_Separator]        = ImVec4(0.45f, 0.36f, 0.18f, 0.35f);
     }
 
     const Context* m_ctx = nullptr;
@@ -184,6 +193,38 @@ inline bool checkbox(const char* label, bool* value) {
 inline bool sliderFloat(const char* label, float* value, float minVal, float maxVal) {
     return ImGui::SliderFloat(label, value, minVal, maxVal);
 }
+
+inline bool sliderInt(const char* label, int* value, int minVal, int maxVal) {
+    return ImGui::SliderInt(label, value, minVal, maxVal);
+}
+
+inline bool beginTabBar(const char* id) { return ImGui::BeginTabBar(id); }
+inline void endTabBar() { ImGui::EndTabBar(); }
+inline bool beginTabItem(const char* label) { return ImGui::BeginTabItem(label); }
+inline void endTabItem() { ImGui::EndTabItem(); }
+
+inline bool beginMainMenuBar() { return ImGui::BeginMainMenuBar(); }
+inline void endMainMenuBar() { ImGui::EndMainMenuBar(); }
+inline bool beginMenu(const char* label) { return ImGui::BeginMenu(label); }
+inline void endMenu() { ImGui::EndMenu(); }
+inline bool menuItem(const char* label, const char* shortcut = nullptr, bool selected = false) {
+    return ImGui::MenuItem(label, shortcut, selected);
+}
+
+inline void progressBar(float fraction, const char* overlay = nullptr) {
+    ImGui::ProgressBar(std::clamp(fraction, 0.0f, 1.0f), ImVec2(-1.0f, 16.0f), overlay);
+}
+
+inline void pushAccentButton(bool active) {
+    if (active) {
+        ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.68f, 0.48f, 0.14f, 1.0f));
+        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.84f, 0.62f, 0.20f, 1.0f));
+    } else {
+        ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.14f, 0.14f, 0.17f, 0.92f));
+        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.26f, 0.22f, 0.15f, 1.0f));
+    }
+}
+inline void popAccentButton() { ImGui::PopStyleColor(2); }
 
 inline bool dragFloat3(const char* label, float values[3], float speed = 0.05f) {
     return ImGui::DragFloat3(label, values, speed);

@@ -49,15 +49,38 @@ bool drawTransformGizmo3D(
     float viewportHeight
 );
 
-// Gameplay HUD state for the WoW & Action-Combat overlay
+// Gameplay HUD state for the Black Myth: Wukong & Action-Combat overlay
 struct WowHudState {
-    std::string characterName = "Hero";
-    std::string currentZone = "Stormwind Trade District";
+    std::string characterName = "Destined One";
+    std::string currentZone = "Black Wind Temple";
     std::string discoveryBanner;
     float discoveryAlpha = 0.0f;
     float hpRatio = 1.0f;
     float staminaRatio = 1.0f;
+    float manaRatio = 1.0f;
     float poiseRatio = 1.0f;
+    float focusPoints = 0.0f; // 0..300 (3 golden orbs)
+    int gourdCharges = 5;
+    int maxGourdCharges = 5;
+    float cdImmobilize = 0.0f;
+    float cdRockSolid = 0.0f;
+    float cdCloudStep = 0.0f;
+    std::string stanceLabel = "SMASH [劈棍]";
+    bool cloudStepActive = false;
+    bool rockSolidActive = false;
+    bool nearShrine = false;
+
+    // Boss bar (hidden when no living boss)
+    std::string bossName;
+    float bossHpRatio = 0.0f;
+    float bossPoiseRatio = 0.0f;
+    int bossPhase = 1;
+
+    // Dramatic center combat callout ("PERFECT DODGE!", "SEE-THROUGH!", "PHASE II")
+    std::string calloutText;
+    Vec4 calloutColor{1.0f, 0.88f, 0.32f, 1.0f};
+    float calloutAlpha = 0.0f;
+
     bool grounded = true;
     bool editorPanelsVisible = true;
     std::string asyncLoadingLabel;

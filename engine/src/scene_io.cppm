@@ -41,4 +41,8 @@ struct SceneSnapshot {
 void saveSceneSnapshot(const std::filesystem::path& path, const SceneSnapshot& snapshot);
 SceneSnapshot loadSceneSnapshot(const std::filesystem::path& path);
 
+// Unreal-style standalone engine graphics preset JSON save/load
+void saveGraphicsConfig(const std::filesystem::path& path, const PbrRenderSettings& settings);
+PbrRenderSettings loadGraphicsConfig(const std::filesystem::path& path);
+
 } // namespace vge

@@ -105,6 +105,10 @@ struct alignas(16) PBRMaterialParams {
     float roughnessFactor = 0.5f;
     float normalScale = 1.0f;
     float aoStrength = 1.0f;
+    float clearcoatFactor = 0.0f;     // Lacquered armor, wet temple stone, gilded weapons
+    float clearcoatRoughness = 0.15f;
+    float subsurfaceStrength = 0.0f;  // Skin, foliage, silk banners, jade wrap SSS
+    float rimStrength = 0.25f;        // Heroic silhouette rim lighting
 };
 
 struct PBRMaterial {
@@ -469,6 +473,169 @@ public:
         };
         const std::vector<std::uint32_t> indices = {0, 1, 2, 0, 2, 3};
         return createMesh(std::move(name), std::move(vertices), indices);
+    }
+
+    MeshId createCylinderMesh(
+        std::string name = "Cylinder",
+        float radiusBottom = 0.5f,
+        float radiusTop = 0.5f,
+        float height = 1.0f,
+        std::uint32_t segments = 24,
+        bool capped = true
+    ) {
+        std::vector<PBRVertex> verts;
+        std::vector<std::uint32_t> idx;
+        const float halfH = height * 0.5f;
+        const float slope = radiusBottom - radiusTop;
+        const float nLen = std::sqrt(height * height + slope * slope);
+        const float ny = (nLen > 1e-5f) ? (slope / nLen) : 0.0f;
+        const float nr = (nLen > 1e-5f) ? (height / nLen) : 1.0f;
+
+        for (std::uint32_t i = 0; i <= segments; ++i) {
+            const float u = static_cast<float>(i) / static_cast<float>(segments);
+            const float ang = u * 2.0f * kPi;
+            const float c = std::cos(ang), s = std::sin(ang);
+            const Vec3 n{c * nr, ny, s * nr};
+            const Vec3 t{-s, 0.0f, c};
+            verts.push_back({{c * radiusBottom, -halfH, s * radiusBottom}, n, {u, 1.0f}, {t, 1.0f}});
+            verts.push_back({{c * radiusTop,     halfH, s * radiusTop},    n, {u, 0.0f}, {t, 1.0f}});
+        }
+        for (std::uint32_t i = 0; i < segments; ++i) {
+            const std::uint32_t b = i * 2;
+            idx.insert(idx.end(), {b, b + 1, b + 3, b, b + 3, b + 2});
+        }
+        if (capped) {
+            if (radiusTop > 1e-4f) {
+                const std::uint32_t centerIdx = static_cast<std::uint32_t>(verts.size());
+                verts.push_back({{0.0f, halfH, 0.0f}, {0, 1, 0}, {0.5f, 0.5f}, {1, 0, 0, 1}});
+                for (std::uint32_t i = 0; i <= segments; ++i) {
+                    const float ang = (static_cast<float>(i) / static_cast<float>(segments)) * 2.0f * kPi;
+                    const float c = std::cos(ang), s = std::sin(ang);
+                    verts.push_back({{c * radiusTop, halfH, s * radiusTop}, {0, 1, 0}, {0.5f + c * 0.5f, 0.5f + s * 0.5f}, {1, 0, 0, 1}});
+                }
+                for (std::uint32_t i = 0; i < segments; ++i) {
+                    idx.insert(idx.end(), {centerIdx, centerIdx + 1 + i + 1, centerIdx + 1 + i});
+                }
+            }
+            if (radiusBottom > 1e-4f) {
+                const std::uint32_t centerIdx = static_cast<std::uint32_t>(verts.size());
+                verts.push_back({{0.0f, -halfH, 0.0f}, {0, -1, 0}, {0.5f, 0.5f}, {1, 0, 0, 1}});
+                for (std::uint32_t i = 0; i <= segments; ++i) {
+                    const float ang = (static_cast<float>(i) / static_cast<float>(segments)) * 2.0f * kPi;
+                    const float c = std::cos(ang), s = std::sin(ang);
+                    verts.push_back({{c * radiusBottom, -halfH, s * radiusBottom}, {0, -1, 0}, {0.5f + c * 0.5f, 0.5f + s * 0.5f}, {1, 0, 0, 1}});
+                }
+                for (std::uint32_t i = 0; i < segments; ++i) {
+                    idx.insert(idx.end(), {centerIdx, centerIdx + 1 + i, centerIdx + 1 + i + 1});
+                }
+            }
+        }
+        return createMesh(std::move(name), std::move(verts), idx);
+    }
+
+    TextureId registerRawTexture(std::uint32_t width, std::uint32_t height, std::span<const std::uint8_t> rgbaPixels, bool srgb = true) {
+        return registerTexture(Image::createTexture2D(
+            *m_allocator, width, height, rgbaPixels,
+            srgb ? vk::Format::eR8G8B8A8Srgb : vk::Format::eR8G8B8A8Unorm
+        ));
+    }
+
+    TextureId createNoiseTexture(
+        std::uint32_t size,
+        std::array<std::uint8_t, 3> colorA,
+        std::array<std::uint8_t, 3> colorB,
+        std::uint32_t seed = 1337u,
+        bool srgb = true
+    ) {
+        auto hash2 = [&](int x, int y) noexcept -> float {
+            std::uint32_t n = static_cast<std::uint32_t>(x) * 374761393u
+                            + static_cast<std::uint32_t>(y) * 668265263u
+                            + seed * 1442695041u;
+            n = (n ^ (n >> 13)) * 1274126177u;
+            n = n ^ (n >> 16);
+            return static_cast<float>(n & 0xFFFFu) / 65535.0f;
+        };
+        auto valueNoise = [&](float u, float v, int period) noexcept -> float {
+            const float fx = u * static_cast<float>(period);
+            const float fy = v * static_cast<float>(period);
+            const int x0 = static_cast<int>(std::floor(fx));
+            const int y0 = static_cast<int>(std::floor(fy));
+            const float tx = fx - static_cast<float>(x0);
+            const float ty = fy - static_cast<float>(y0);
+            const float sx = tx * tx * (3.0f - 2.0f * tx);
+            const float sy = ty * ty * (3.0f - 2.0f * ty);
+            const int ix0 = ((x0 % period) + period) % period;
+            const int ix1 = (ix0 + 1) % period;
+            const int iy0 = ((y0 % period) + period) % period;
+            const int iy1 = (iy0 + 1) % period;
+            const float a = hash2(ix0, iy0);
+            const float b = hash2(ix1, iy0);
+            const float c = hash2(ix0, iy1);
+            const float d = hash2(ix1, iy1);
+            return (a + (b - a) * sx) + ((c + (d - c) * sx) - (a + (b - a) * sx)) * sy;
+        };
+
+        std::vector<std::uint8_t> pixels(static_cast<std::size_t>(size) * size * 4);
+        for (std::uint32_t y = 0; y < size; ++y) {
+            for (std::uint32_t x = 0; x < size; ++x) {
+                const float u = static_cast<float>(x) / static_cast<float>(size);
+                const float v = static_cast<float>(y) / static_cast<float>(size);
+                float n = valueNoise(u, v, 4) * 0.50f
+                        + valueNoise(u, v, 8) * 0.28f
+                        + valueNoise(u, v, 16) * 0.14f
+                        + valueNoise(u, v, 32) * 0.08f;
+                n = std::clamp(n, 0.0f, 1.0f);
+                const std::size_t off = (static_cast<std::size_t>(y) * size + x) * 4;
+                for (int c = 0; c < 3; ++c) {
+                    const float val = static_cast<float>(colorA[c]) * (1.0f - n) + static_cast<float>(colorB[c]) * n;
+                    pixels[off + c] = static_cast<std::uint8_t>(std::clamp(val, 0.0f, 255.0f));
+                }
+                pixels[off + 3] = 255;
+            }
+        }
+        return registerTexture(Image::createTexture2D(
+            *m_allocator, size, size, pixels,
+            srgb ? vk::Format::eR8G8B8A8Srgb : vk::Format::eR8G8B8A8Unorm
+        ));
+    }
+
+    TextureId createStoneNormalTexture(std::uint32_t size = 256, std::uint32_t seed = 42u, float strength = 2.6f) {
+        auto hash2 = [&](int x, int y) noexcept -> float {
+            std::uint32_t n = static_cast<std::uint32_t>(x) * 374761393u
+                            + static_cast<std::uint32_t>(y) * 668265263u
+                            + seed * 1442695041u;
+            n = (n ^ (n >> 13)) * 1274126177u;
+            n = n ^ (n >> 16);
+            return static_cast<float>(n & 0xFFFFu) / 65535.0f;
+        };
+        auto heightAt = [&](int x, int y) noexcept -> float {
+            const int ix = ((x % static_cast<int>(size)) + static_cast<int>(size)) % static_cast<int>(size);
+            const int iy = ((y % static_cast<int>(size)) + static_cast<int>(size)) % static_cast<int>(size);
+            const float coarse = hash2(ix / 16, iy / 16) * 0.5f;
+            const float mid    = hash2(ix / 4, iy / 4) * 0.35f;
+            const float fine   = hash2(ix, iy) * 0.15f;
+            // Subtle flagstone mortar groove
+            const int tx = ix % 64;
+            const int ty = iy % 64;
+            const float groove = (tx < 2 || ty < 2 || tx > 62 || ty > 62) ? -0.45f : 0.0f;
+            return coarse + mid + fine + groove;
+        };
+        std::vector<std::uint8_t> pixels(static_cast<std::size_t>(size) * size * 4);
+        for (std::uint32_t y = 0; y < size; ++y) {
+            for (std::uint32_t x = 0; x < size; ++x) {
+                const float hL = heightAt(static_cast<int>(x) - 1, static_cast<int>(y));
+                const float hR = heightAt(static_cast<int>(x) + 1, static_cast<int>(y));
+                const float hD = heightAt(static_cast<int>(x), static_cast<int>(y) - 1);
+                const float hU = heightAt(static_cast<int>(x), static_cast<int>(y) + 1);
+                const Vec3 n = normalize({(hL - hR) * strength, (hD - hU) * strength, 1.0f});
+                const std::size_t off = (static_cast<std::size_t>(y) * size + x) * 4;
+                pixels[off + 0] = static_cast<std::uint8_t>(std::clamp((n.x * 0.5f + 0.5f) * 255.0f, 0.0f, 255.0f));
+                pixels[off + 1] = static_cast<std::uint8_t>(std::clamp((n.y * 0.5f + 0.5f) * 255.0f, 0.0f, 255.0f));
+                pixels[off + 2] = static_cast<std::uint8_t>(std::clamp((n.z * 0.5f + 0.5f) * 255.0f, 0.0f, 255.0f));
+                pixels[off + 3] = 255;
+            }
+        }
+        return registerTexture(Image::createTexture2D(*m_allocator, size, size, pixels, vk::Format::eR8G8B8A8Unorm));
     }
 
     // ---- glTF 2.0 (.gltf / .glb) Loader via cgltf (with Skins & Animations for wow.export / WMV) ----

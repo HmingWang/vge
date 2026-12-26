@@ -22,6 +22,8 @@ export import :wow_blp;
 export import :asset;
 export import :wow_m2;
 export import :wow_world;
+export import :wuxia_world;
+export import :wuxia_character;
 export import :ecs;
 export import :imgui;
 export import :pbr;

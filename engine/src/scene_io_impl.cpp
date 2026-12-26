@@ -22,36 +22,115 @@ Vec3 vec3FromJson(const json& j, const Vec3& fallback = {}) {
     }
     return fallback;
 }
-} // namespace
 
-void saveSceneSnapshot(const std::filesystem::path& path, const SceneSnapshot& snap) {
-    json root;
-    root["version"] = 1;
-    root["worldKind"] = snap.worldKind;
-    root["worldPath"] = snap.worldPath;
-    root["characterPath"] = snap.characterPath;
-    root["playerPosition"] = toJson(snap.playerPosition);
-    root["playerYawDeg"] = snap.playerYawDeg;
-    root["modelYawOffsetDeg"] = snap.modelYawOffsetDeg;
-
-    const auto& s = snap.renderSettings;
-    root["renderSettings"] = {
-        {"exposure", s.exposure},
-        {"ambientStrength", s.ambientStrength},
+json renderSettingsToJson(const PbrRenderSettings& s) {
+    return {
+        {"enableShadows", s.enableShadows},
+        {"shadowBias", s.shadowBias},
+        {"shadowSoftness", s.shadowSoftness},
         {"shadowRadius", s.shadowRadius},
         {"sunAzimuthDeg", s.sunAzimuthDeg},
         {"sunElevationDeg", s.sunElevationDeg},
         {"sunIntensity", s.sunIntensity},
         {"sunColor", toJson(s.sunColor)},
         {"skyColor", toJson(s.skyColor)},
+        {"skyZenithColor", toJson(s.skyZenithColor)},
+        {"skyHorizonColor", toJson(s.skyHorizonColor)},
+        {"cloudCoverage", s.cloudCoverage},
+        {"ambientStrength", s.ambientStrength},
+        {"iblStrength", s.iblStrength},
+        {"enableSkyDome", s.enableSkyDome},
+        {"enableFog", s.enableFog},
         {"fogColor", toJson(s.fogColor)},
         {"fogDensity", s.fogDensity},
-        {"enableShadows", s.enableShadows},
-        {"enableFog", s.enableFog},
-        {"enableFrustumCulling", s.enableFrustumCulling},
+        {"fogBaseHeight", s.fogBaseHeight},
+        {"fogHeightFalloff", s.fogHeightFalloff},
+        {"fogMieScatter", s.fogMieScatter},
+        {"enableGodRays", s.enableGodRays},
+        {"godRayWeight", s.godRayWeight},
+        {"enableSsao", s.enableSsao},
+        {"ssaoRadius", s.ssaoRadius},
+        {"ssaoIntensity", s.ssaoIntensity},
+        {"ssaoBias", s.ssaoBias},
+        {"enableBloom", s.enableBloom},
+        {"bloomThreshold", s.bloomThreshold},
+        {"bloomKnee", s.bloomKnee},
+        {"bloomIntensity", s.bloomIntensity},
+        {"bloomRadius", s.bloomRadius},
+        {"toneMapper", s.toneMapper},
+        {"exposure", s.exposure},
+        {"contrast", s.contrast},
+        {"saturation", s.saturation},
+        {"colorTempShift", s.colorTempShift},
+        {"vignetteStrength", s.vignetteStrength},
+        {"filmGrain", s.filmGrain},
+        {"chromaticAberration", s.chromaticAberration},
         {"enableToneMapping", s.enableToneMapping},
         {"enableVignette", s.enableVignette},
+        {"enableFxaa", s.enableFxaa},
+        {"enableFrustumCulling", s.enableFrustumCulling},
     };
+}
+
+void renderSettingsFromJson(const json& rs, PbrRenderSettings& s) {
+    s.enableShadows = rs.value("enableShadows", s.enableShadows);
+    s.shadowBias = rs.value("shadowBias", s.shadowBias);
+    s.shadowSoftness = rs.value("shadowSoftness", s.shadowSoftness);
+    s.shadowRadius = rs.value("shadowRadius", s.shadowRadius);
+    s.sunAzimuthDeg = rs.value("sunAzimuthDeg", s.sunAzimuthDeg);
+    s.sunElevationDeg = rs.value("sunElevationDeg", s.sunElevationDeg);
+    s.sunIntensity = rs.value("sunIntensity", s.sunIntensity);
+    if (rs.contains("sunColor")) s.sunColor = vec3FromJson(rs["sunColor"], s.sunColor);
+    if (rs.contains("skyColor")) s.skyColor = vec3FromJson(rs["skyColor"], s.skyColor);
+    if (rs.contains("skyZenithColor")) s.skyZenithColor = vec3FromJson(rs["skyZenithColor"], s.skyZenithColor);
+    if (rs.contains("skyHorizonColor")) s.skyHorizonColor = vec3FromJson(rs["skyHorizonColor"], s.skyHorizonColor);
+    s.cloudCoverage = rs.value("cloudCoverage", s.cloudCoverage);
+    s.ambientStrength = rs.value("ambientStrength", s.ambientStrength);
+    s.iblStrength = rs.value("iblStrength", s.iblStrength);
+    s.enableSkyDome = rs.value("enableSkyDome", s.enableSkyDome);
+    s.enableFog = rs.value("enableFog", s.enableFog);
+    if (rs.contains("fogColor")) s.fogColor = vec3FromJson(rs["fogColor"], s.fogColor);
+    s.fogDensity = rs.value("fogDensity", s.fogDensity);
+    s.fogBaseHeight = rs.value("fogBaseHeight", s.fogBaseHeight);
+    s.fogHeightFalloff = rs.value("fogHeightFalloff", s.fogHeightFalloff);
+    s.fogMieScatter = rs.value("fogMieScatter", s.fogMieScatter);
+    s.enableGodRays = rs.value("enableGodRays", s.enableGodRays);
+    s.godRayWeight = rs.value("godRayWeight", s.godRayWeight);
+    s.enableSsao = rs.value("enableSsao", s.enableSsao);
+    s.ssaoRadius = rs.value("ssaoRadius", s.ssaoRadius);
+    s.ssaoIntensity = rs.value("ssaoIntensity", s.ssaoIntensity);
+    s.ssaoBias = rs.value("ssaoBias", s.ssaoBias);
+    s.enableBloom = rs.value("enableBloom", s.enableBloom);
+    s.bloomThreshold = rs.value("bloomThreshold", s.bloomThreshold);
+    s.bloomKnee = rs.value("bloomKnee", s.bloomKnee);
+    s.bloomIntensity = rs.value("bloomIntensity", s.bloomIntensity);
+    s.bloomRadius = rs.value("bloomRadius", s.bloomRadius);
+    s.toneMapper = rs.value("toneMapper", s.toneMapper);
+    s.exposure = rs.value("exposure", s.exposure);
+    s.contrast = rs.value("contrast", s.contrast);
+    s.saturation = rs.value("saturation", s.saturation);
+    s.colorTempShift = rs.value("colorTempShift", s.colorTempShift);
+    s.vignetteStrength = rs.value("vignetteStrength", s.vignetteStrength);
+    s.filmGrain = rs.value("filmGrain", s.filmGrain);
+    s.chromaticAberration = rs.value("chromaticAberration", s.chromaticAberration);
+    s.enableToneMapping = rs.value("enableToneMapping", s.enableToneMapping);
+    s.enableVignette = rs.value("enableVignette", s.enableVignette);
+    s.enableFxaa = rs.value("enableFxaa", s.enableFxaa);
+    s.enableFrustumCulling = rs.value("enableFrustumCulling", s.enableFrustumCulling);
+}
+
+} // namespace
+
+void saveSceneSnapshot(const std::filesystem::path& path, const SceneSnapshot& snap) {
+    json root;
+    root["version"] = 2;
+    root["worldKind"] = snap.worldKind;
+    root["worldPath"] = snap.worldPath;
+    root["characterPath"] = snap.characterPath;
+    root["playerPosition"] = toJson(snap.playerPosition);
+    root["playerYawDeg"] = snap.playerYawDeg;
+    root["modelYawOffsetDeg"] = snap.modelYawOffsetDeg;
+    root["renderSettings"] = renderSettingsToJson(snap.renderSettings);
 
     json propsArr = json::array();
     for (const auto& p : snap.props) {
@@ -71,91 +150,96 @@ void saveSceneSnapshot(const std::filesystem::path& path, const SceneSnapshot& s
     }
     root["props"] = std::move(propsArr);
 
-    json trigArr = json::array();
+    json triggersArr = json::array();
     for (const auto& t : snap.triggers) {
-        trigArr.push_back({
+        triggersArr.push_back({
             {"name", t.name},
             {"center", toJson(t.center)},
             {"halfExtents", toJson(t.halfExtents)},
         });
     }
-    root["triggers"] = std::move(trigArr);
+    root["triggers"] = std::move(triggersArr);
 
-    if (path.has_parent_path()) {
-        std::filesystem::create_directories(path.parent_path());
-    }
     std::ofstream out(path);
     if (!out) {
-        throw std::runtime_error(std::format("Failed to write scene file: {}", path.string()));
+        throw std::runtime_error(std::format("Failed to open scene file for writing: {}", path.string()));
     }
-    out << root.dump(2) << '\n';
+    out << root.dump(2);
 }
 
 SceneSnapshot loadSceneSnapshot(const std::filesystem::path& path) {
     std::ifstream in(path);
     if (!in) {
-        throw std::runtime_error(std::format("Failed to open scene file: {}", path.string()));
+        throw std::runtime_error(std::format("Failed to open scene file for reading: {}", path.string()));
     }
     json root;
     in >> root;
 
     SceneSnapshot snap;
-    snap.worldKind = root.value("worldKind", std::string("stormwind_demo"));
-    snap.worldPath = root.value("worldPath", std::string{});
-    snap.characterPath = root.value("characterPath", std::string{});
+    snap.worldKind = root.value("worldKind", "blackwind_temple");
+    snap.worldPath = root.value("worldPath", "");
+    snap.characterPath = root.value("characterPath", "");
     if (root.contains("playerPosition")) snap.playerPosition = vec3FromJson(root["playerPosition"], snap.playerPosition);
     snap.playerYawDeg = root.value("playerYawDeg", 180.0f);
     snap.modelYawOffsetDeg = root.value("modelYawOffsetDeg", 0.0f);
 
     if (root.contains("renderSettings") && root["renderSettings"].is_object()) {
-        const auto& rs = root["renderSettings"];
-        auto& s = snap.renderSettings;
-        s.exposure             = rs.value("exposure", s.exposure);
-        s.ambientStrength      = rs.value("ambientStrength", s.ambientStrength);
-        s.shadowRadius         = rs.value("shadowRadius", s.shadowRadius);
-        s.sunAzimuthDeg        = rs.value("sunAzimuthDeg", s.sunAzimuthDeg);
-        s.sunElevationDeg      = rs.value("sunElevationDeg", s.sunElevationDeg);
-        s.sunIntensity         = rs.value("sunIntensity", s.sunIntensity);
-        if (rs.contains("sunColor")) s.sunColor = vec3FromJson(rs["sunColor"], s.sunColor);
-        if (rs.contains("skyColor")) s.skyColor = vec3FromJson(rs["skyColor"], s.skyColor);
-        if (rs.contains("fogColor")) s.fogColor = vec3FromJson(rs["fogColor"], s.fogColor);
-        s.fogDensity           = rs.value("fogDensity", s.fogDensity);
-        s.enableShadows        = rs.value("enableShadows", s.enableShadows);
-        s.enableFog            = rs.value("enableFog", s.enableFog);
-        s.enableFrustumCulling = rs.value("enableFrustumCulling", s.enableFrustumCulling);
-        s.enableToneMapping    = rs.value("enableToneMapping", s.enableToneMapping);
-        s.enableVignette       = rs.value("enableVignette", s.enableVignette);
+        renderSettingsFromJson(root["renderSettings"], snap.renderSettings);
     }
 
     if (root.contains("props") && root["props"].is_array()) {
-        for (const auto& jp : root["props"]) {
+        for (const auto& j : root["props"]) {
             SerializedProp p;
-            p.name           = jp.value("name", std::string("Prop"));
-            p.kind           = jp.value("kind", std::string("crate"));
-            if (jp.contains("position"))    p.position    = vec3FromJson(jp["position"]);
-            if (jp.contains("rotationDeg")) p.rotationDeg = vec3FromJson(jp["rotationDeg"]);
-            if (jp.contains("scale"))       p.scale       = vec3FromJson(jp["scale"], {1, 1, 1});
-            if (jp.contains("color"))       p.color       = vec3FromJson(jp["color"], {1, 1, 1});
-            p.metallic       = jp.value("metallic", 0.1f);
-            p.roughness      = jp.value("roughness", 0.55f);
-            p.lightIntensity = jp.value("lightIntensity", 12.0f);
-            p.lightRange     = jp.value("lightRange", 12.0f);
-            p.dynamicPhysics = jp.value("dynamicPhysics", false);
+            p.name = j.value("name", "Prop");
+            p.kind = j.value("kind", "crate");
+            if (j.contains("position")) p.position = vec3FromJson(j["position"]);
+            if (j.contains("rotationDeg")) p.rotationDeg = vec3FromJson(j["rotationDeg"]);
+            if (j.contains("scale")) p.scale = vec3FromJson(j["scale"], {1.0f, 1.0f, 1.0f});
+            if (j.contains("color")) p.color = vec3FromJson(j["color"], {0.85f, 0.72f, 0.50f});
+            p.metallic = j.value("metallic", 0.1f);
+            p.roughness = j.value("roughness", 0.55f);
+            p.lightIntensity = j.value("lightIntensity", 12.0f);
+            p.lightRange = j.value("lightRange", 12.0f);
+            p.dynamicPhysics = j.value("dynamicPhysics", false);
             snap.props.push_back(std::move(p));
         }
     }
 
     if (root.contains("triggers") && root["triggers"].is_array()) {
-        for (const auto& jt : root["triggers"]) {
+        for (const auto& j : root["triggers"]) {
             SerializedTrigger t;
-            t.name = jt.value("name", std::string("Zone"));
-            if (jt.contains("center"))      t.center      = vec3FromJson(jt["center"]);
-            if (jt.contains("halfExtents")) t.halfExtents = vec3FromJson(jt["halfExtents"], {3, 2.5f, 3});
+            t.name = j.value("name", "Zone");
+            if (j.contains("center")) t.center = vec3FromJson(j["center"]);
+            if (j.contains("halfExtents")) t.halfExtents = vec3FromJson(j["halfExtents"], {3.0f, 2.5f, 3.0f});
             snap.triggers.push_back(std::move(t));
         }
     }
-
     return snap;
+}
+
+void saveGraphicsConfig(const std::filesystem::path& path, const PbrRenderSettings& settings) {
+    json root;
+    root["version"] = 2;
+    root["renderSettings"] = renderSettingsToJson(settings);
+    std::ofstream out(path);
+    if (!out) {
+        throw std::runtime_error(std::format("Failed to open graphics config for writing: {}", path.string()));
+    }
+    out << root.dump(2);
+}
+
+PbrRenderSettings loadGraphicsConfig(const std::filesystem::path& path) {
+    std::ifstream in(path);
+    if (!in) {
+        throw std::runtime_error(std::format("Failed to open graphics config for reading: {}", path.string()));
+    }
+    json root;
+    in >> root;
+    PbrRenderSettings settings;
+    if (root.contains("renderSettings") && root["renderSettings"].is_object()) {
+        renderSettingsFromJson(root["renderSettings"], settings);
+    }
+    return settings;
 }
 
 } // namespace vge

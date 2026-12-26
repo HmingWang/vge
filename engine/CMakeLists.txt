@@ -34,6 +34,8 @@ target_sources(vge
             src/asset.cppm
             src/wow_m2.cppm
             src/wow_world.cppm
+            src/wuxia_world.cppm
+            src/wuxia_character.cppm
             src/ecs.cppm
             src/imgui_layer.cppm
             src/pbr_renderer.cppm

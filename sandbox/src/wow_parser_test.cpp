@@ -426,5 +426,281 @@ int main() {
         std::println("[PASS] Verified CombatVfxSystem ({} verts, {} sparks) & all 6 combat WAV SFX", verts.size(), vfx.activeParticleCount());
     }
 
+    // 14. Verify BoneAttachmentComponent & globalBoneMatrices (without InverseBindMatrix distortion!)
+    {
+        vge::Skeleton rig;
+        rig.name = "WeaponSocketTestRig";
+        rig.mode = vge::SkinningMode::GltfInverseBind;
+        rig.bones.push_back(vge::Bone{.name = "Root", .parentIndex = -1, .restTranslation = {0.0f, 0.0f, 0.0f}});
+        rig.bones.push_back(vge::Bone{.name = "HandR", .parentIndex = 0, .restTranslation = {0.5f, 1.4f, 0.2f}});
+        rig.skinJoints = {0u, 1u};
+        rig.inverseBindMatrices = {vge::Mat4::identity(), vge::Mat4::translate({-0.5f, -1.4f, -0.2f})};
+
+        const std::uint32_t handIdx = rig.findHandBoneIndex(true);
+        if (handIdx != 1u) {
+            std::println(std::cerr, "FAIL: findHandBoneIndex(true) expected 1, got {}", handIdx);
+            return 1;
+        }
+        std::vector<vge::Mat4> palette, globals;
+        rig.evaluatePalette(0, 0.0f, 0, 0.0f, 1.0f, palette, &globals);
+        if (globals.size() != 2 ||
+            std::abs(globals[1].at(3, 0) - 0.5f) > 1e-4f ||
+            std::abs(globals[1].at(3, 1) - 1.4f) > 1e-4f ||
+            std::abs(globals[1].at(3, 2) - 0.2f) > 1e-4f) {
+            std::println(std::cerr, "FAIL: globalBoneMatrices mismatch");
+            return 1;
+        }
+
+        vge::Scene sc;
+        const vge::Entity hero = sc.createEntity("Hero");
+        sc.transform(hero).position = {2.0f, 0.0f, 3.0f};
+        sc.addAnimator(hero, {.globalBoneMatrices = globals});
+        const vge::Entity weapon = sc.createEntity("RuyiStaff");
+        sc.addBoneAttachment(weapon, {.targetCharacter = hero, .boneIndex = handIdx, .localPosition = {0.0f, 0.1f, 0.0f}});
+        const vge::Mat4 wm = sc.worldMatrix(weapon);
+        if (std::abs(wm.at(3, 0) - 2.5f) > 1e-4f ||
+            std::abs(wm.at(3, 1) - 1.5f) > 1e-4f ||
+            std::abs(wm.at(3, 2) - 3.2f) > 1e-4f) {
+            std::println(std::cerr, "FAIL: BoneAttachment worldMatrix wrong ({:.2f}, {:.2f}, {:.2f})",
+                wm.at(3, 0), wm.at(3, 1), wm.at(3, 2));
+            return 1;
+        }
+        std::println("[PASS] Verified BoneAttachmentComponent socket matrix & findHandBoneIndex (HandR={})", handIdx);
+    }
+
+    // 15. Verify Wuxia Combat: 3 Stances, Focus Orbs, Spells (Immobilize/RockSolid/CloudStep/Gourd), & Boss Phase 2
+    {
+        vge::CombatSystem c;
+        vge::Vec3 pPos{0.0f, 0.0f, 0.0f};
+        float pYaw = 0.0f;
+        const std::uint32_t bossId = c.addEnemy("Black Wind Sovereign", 301, {0.0f, 0.0f, 2.2f}, 560.0f, 180.0f, 20.0f, true);
+
+        // Stance cycling: Smash -> Pillar -> Thrust -> Smash
+        c.cycleStance();
+        if (c.player.stance != vge::WuxiaStance::Pillar) { std::println(std::cerr, "FAIL: Stance Pillar"); return 1; }
+        c.cycleStance();
+        if (c.player.stance != vge::WuxiaStance::Thrust) { std::println(std::cerr, "FAIL: Stance Thrust"); return 1; }
+        c.cycleStance();
+
+        // Focus Orbs & Immobilize spell
+        c.player.addFocus(250.0f);
+        if (c.player.focusOrbs() != 2) { std::println(std::cerr, "FAIL: Focus orbs expected 2"); return 1; }
+        if (!c.castImmobilize(pPos) || !c.findEnemy(bossId)->isImmobilized()) {
+            std::println(std::cerr, "FAIL: Immobilize spell failed");
+            return 1;
+        }
+
+        // Cloud Step & Gourd heal
+        c.player.hp = 40.0f;
+        if (!c.castCloudStep(pPos, {0, 0, 1}) || c.player.cloudStepTimer <= 0.0f) {
+            std::println(std::cerr, "FAIL: Cloud Step spell failed");
+            return 1;
+        }
+        if (!c.drinkGourd(pPos) || c.player.hp <= 40.0f || c.player.gourdCharges != 4) {
+            std::println(std::cerr, "FAIL: Gourd heal failed");
+            return 1;
+        }
+
+        // Charged Heavy Focus shatter hit -> pushes Boss below 50% HP -> triggers Phase 2!
+        c.update(0.016f, pPos, pYaw, {.heavyAttackPressed = true});
+        bool phase2Triggered = false;
+        for (int i = 0; i < 60; ++i) {
+            c.update(0.016f, pPos, pYaw, {});
+            for (const auto& ev : c.frameEvents) {
+                if (ev.kind == vge::CombatEventKind::BossPhase2) phase2Triggered = true;
+            }
+            if (const auto* b = c.findEnemy(bossId)) pPos.z = b->position.z - 2.0f;
+        }
+        if (!phase2Triggered || c.findEnemy(bossId)->bossPhase != 2) {
+            std::println(std::cerr, "FAIL: Boss Phase 2 transition failed (hp={:.1f})", c.findEnemy(bossId)->hp);
+            return 1;
+        }
+        std::println("[PASS] Verified Wuxia Stances, Focus Orbs, Spells (定身/聚形/葫芦), & Boss Phase II transition");
+    }
+
+    // 16. Verify AAA Graphics Config Presets & JSON Save/Load Round-Trip
+    {
+        vge::PbrRenderSettings rs;
+        rs.applyQualityPreset(0);
+        rs.applyMoodPreset(2); // Blood Moon Boss
+        rs.bloomIntensity = 0.67f;
+        rs.ssaoIntensity = 1.33f;
+        rs.godRayWeight = 0.51f;
+        rs.toneMapper = 1; // AgX
+
+        const std::filesystem::path tmpCfg = std::filesystem::temp_directory_path() / "vge_gfx_test.json";
+        vge::saveGraphicsConfig(tmpCfg, rs);
+        const vge::PbrRenderSettings loaded = vge::loadGraphicsConfig(tmpCfg);
+        std::error_code ec;
+        std::filesystem::remove(tmpCfg, ec);
+
+        if (std::abs(loaded.bloomIntensity - 0.67f) > 1e-3f ||
+            std::abs(loaded.ssaoIntensity - 1.33f) > 1e-3f ||
+            std::abs(loaded.godRayWeight - 0.51f) > 1e-3f ||
+            loaded.toneMapper != 1 || !loaded.enableFxaa || !loaded.enableSsao || !loaded.enableBloom) {
+            std::println(std::cerr, "FAIL: Graphics config JSON round-trip mismatch");
+            return 1;
+        }
+        std::println("[PASS] Verified UE5-style PbrRenderSettings presets & graphics JSON round-trip");
+    }
+
+    // 17. Verify 5 new Wuxia procedural WAV SFX exist
+    {
+        const std::filesystem::path audioDir = "sandbox/assets/audio";
+        for (const char* wav : {"spell_immobilize.wav", "spell_rocksolid.wav", "spell_cloudstep.wav", "gourd_heal.wav", "perfect_dodge.wav"}) {
+            if (!std::filesystem::exists(audioDir / wav) || std::filesystem::file_size(audioDir / wav) < 128) {
+                std::println(std::cerr, "FAIL: Missing Wuxia WAV '{}'", wav);
+                return 1;
+            }
+        }
+        std::println("[PASS] Verified all 5 Wuxia spell/dodge/gourd WAV SFX assets");
+    }
+
+    // 18. Verify all 14 compiled SPIR-V shaders exist for the UE5 RenderGraph pipeline
+    {
+        const std::filesystem::path spvDir = "build/debug/sandbox/shaders";
+        for (const char* spv : {
+            "shadow.vert.spv", "pbr.vert.spv", "pbr.frag.spv",
+            "sky.vert.spv", "sky.frag.spv",
+            "ssao.frag.spv", "ssao_blur.frag.spv",
+            "bloom_downsample.frag.spv", "bloom_upsample.frag.spv",
+            "tonemap.vert.spv", "tonemap.frag.spv", "fxaa.frag.spv",
+            "vfx.vert.spv", "vfx.frag.spv",
+        }) {
+            if (!std::filesystem::exists(spvDir / spv) || std::filesystem::file_size(spvDir / spv) < 64) {
+                std::println(std::cerr, "FAIL: Missing compiled SPIR-V shader '{}'", spv);
+                return 1;
+            }
+        }
+        std::println("[PASS] Verified all 14 compiled SPIR-V shaders for VGE 2.0 RenderGraph");
+    }
+
+    // 19. Verify Hermite Easing, findClipByName, findBoneIndex & AnimatorComponent API (VGE 2.1)
+    {
+        vge::Skeleton skel;
+        skel.name = "EasingTestRig";
+        skel.mode = vge::SkinningMode::GltfInverseBind;
+        skel.bones.push_back(vge::Bone{.name = "Root", .parentIndex = -1});
+        skel.bones.push_back(vge::Bone{.name = "Arm",  .parentIndex = 0});
+        skel.skinJoints = {0, 1};
+        skel.inverseBindMatrices = {vge::Mat4::identity(), vge::Mat4::identity()};
+
+        vge::AnimationClip moveClip{.name = "Slide", .durationSec = 1.0f, .tracks = std::vector<vge::BoneTrack>(2)};
+        moveClip.tracks[1].translations = {
+            {0.0f, {0.0f, 0.0f, 0.0f}},
+            {1.0f, {0.0f, 10.0f, 0.0f}},
+        };
+        moveClip.tracks[1].rotations = {
+            {0.0f, vge::Quat::identity()},
+            {1.0f, vge::Quat::fromAxisAngle({0, 1, 0}, vge::radians(90.0f))},
+        };
+        skel.clips.push_back(moveClip);
+
+        const auto foundClip = skel.findClipByName("Slide");
+        const auto foundArm  = skel.findBoneIndex("Arm");
+        if (!foundClip || *foundClip != 0 || !foundArm || *foundArm != 1) {
+            std::println(std::cerr, "FAIL: findClipByName/findBoneIndex lookup failed");
+            return 1;
+        }
+
+        std::vector<vge::Mat4> pal;
+        skel.evaluatePalette(0, 0.0f, 0, 0.0f, 1.0f, pal);
+        const float y0 = pal[1].at(3, 1);
+        skel.evaluatePalette(0, 0.25f, 0, 0.25f, 1.0f, pal);
+        const float y25 = pal[1].at(3, 1);
+        skel.evaluatePalette(0, 0.5f, 0, 0.5f, 1.0f, pal);
+        const float y50 = pal[1].at(3, 1);
+        skel.evaluatePalette(0, 1.0f, 0, 1.0f, 1.0f, pal);
+        const float y100 = pal[1].at(3, 1);
+
+        // Expected blended Hermite alpha at t=0.25: 0.25*0.35 + (0.0625*2.5)*0.65 = 0.0875 + 0.1015625 = 0.1890625 -> y = 1.890625
+        if (std::abs(y0 - 0.0f) > 1e-3f || std::abs(y50 - 5.0f) > 1e-3f ||
+            std::abs(y100 - 10.0f) > 1e-3f || !(y25 < 2.2f && y25 > 1.5f)) {
+            std::println(std::cerr, "FAIL: Hermite easing check failed (y0={:.3f}, y25={:.3f}, y50={:.3f}, y100={:.3f})",
+                         y0, y25, y50, y100);
+            return 1;
+        }
+
+        vge::AnimatorComponent anim;
+        anim.skeleton = 0;
+        anim.playClipByName(skel, "Slide", 0.15f, true, true);
+        if (anim.currentClip != 0 || !anim.looping || !anim.playing) {
+            std::println(std::cerr, "FAIL: AnimatorComponent::playClipByName failed");
+            return 1;
+        }
+        std::println("[PASS] Verified Hermite easing (t=0.25 -> y={:.3f} vs linear 2.500), findClipByName & AnimatorComponent", y25);
+    }
+
+    // 20. Verify AAA 26-Bone Wuxia Rig, Cape/Plume Hierarchy & All 18 Martial Arts Clips (VGE 2.1)
+    {
+        const vge::Skeleton rig = vge::buildWuxiaHumanoidSkeleton();
+        if (rig.bones.size() != vge::wuxia_bone::Count || rig.skinJoints.size() != vge::wuxia_bone::Count) {
+            std::println(std::cerr, "FAIL: Expected {} Wuxia rig bones, got {} / {}",
+                         vge::wuxia_bone::Count, rig.bones.size(), rig.skinJoints.size());
+            return 1;
+        }
+        if (rig.findHandBoneIndex(true) != vge::wuxia_bone::HandR) {
+            std::println(std::cerr, "FAIL: Expected HandR index {}, got {}",
+                         vge::wuxia_bone::HandR, rig.findHandBoneIndex(true));
+            return 1;
+        }
+
+        const auto capeU = rig.findBoneIndex("CapeUpper");
+        const auto capeM = rig.findBoneIndex("CapeMid");
+        const auto capeL = rig.findBoneIndex("CapeLower");
+        const auto plumeL = rig.findBoneIndex("PlumeL");
+        const auto plumeR = rig.findBoneIndex("PlumeR");
+        if (!capeU || !capeM || !capeL || !plumeL || !plumeR ||
+            rig.bones[*capeM].parentIndex != static_cast<std::int32_t>(*capeU) ||
+            rig.bones[*capeL].parentIndex != static_cast<std::int32_t>(*capeM) ||
+            rig.bones[*plumeL].parentIndex != static_cast<std::int32_t>(vge::wuxia_bone::Head) ||
+            rig.bones[*plumeR].parentIndex != static_cast<std::int32_t>(vge::wuxia_bone::Head)) {
+            std::println(std::cerr, "FAIL: Wuxia cape/plume secondary-motion hierarchy invalid");
+            return 1;
+        }
+
+        for (const char* clipName : {
+            "Stand", "Walk", "Run", "Jump",
+            "Attack_Light1", "Attack_Light2", "Attack_Light3", "Attack_Light4", "Attack_Light5",
+            "Attack_Heavy_Smash", "Attack_Heavy_Pillar", "Attack_Heavy_Thrust",
+            "Dodge_Roll", "Block_Guard", "Spell_Cast",
+            "Hit_Flinch", "Stagger_Kneel", "Death_Fall",
+        }) {
+            const auto idx = rig.findClipByName(clipName);
+            if (!idx) {
+                std::println(std::cerr, "FAIL: Missing Wuxia animation clip '{}'", clipName);
+                return 1;
+            }
+            const auto& c = rig.clips[*idx];
+            if (c.durationSec <= 0.05f || c.tracks.size() != vge::wuxia_bone::Count) {
+                std::println(std::cerr, "FAIL: Invalid clip '{}' (dur={:.3f}, tracks={})",
+                             clipName, c.durationSec, c.tracks.size());
+                return 1;
+            }
+        }
+
+        // Verify HandR actually articulates during Attack_Heavy_Smash and all matrices stay finite
+        const std::uint32_t smashIdx = *rig.findClipByName("Attack_Heavy_Smash");
+        std::vector<vge::Mat4> pal, glob0, globMid;
+        rig.evaluatePalette(smashIdx, 0.0f, smashIdx, 0.0f, 1.0f, pal, &glob0);
+        rig.evaluatePalette(smashIdx, rig.clips[smashIdx].durationSec * 0.5f, smashIdx, 0.0f, 1.0f, pal, &globMid);
+        for (const auto& m : pal) {
+            for (float v : m.m) {
+                if (!std::isfinite(v)) {
+                    std::println(std::cerr, "FAIL: Non-finite skinning matrix in Attack_Heavy_Smash");
+                    return 1;
+                }
+            }
+        }
+        const vge::Vec3 handStart{glob0[vge::wuxia_bone::HandR].at(3, 0), glob0[vge::wuxia_bone::HandR].at(3, 1), glob0[vge::wuxia_bone::HandR].at(3, 2)};
+        const vge::Vec3 handMid{globMid[vge::wuxia_bone::HandR].at(3, 0), globMid[vge::wuxia_bone::HandR].at(3, 1), globMid[vge::wuxia_bone::HandR].at(3, 2)};
+        const float handDelta = vge::length(handMid - handStart);
+        if (handDelta < 0.05f) {
+            std::println(std::cerr, "FAIL: HandR did not articulate during Attack_Heavy_Smash (delta={:.4f})", handDelta);
+            return 1;
+        }
+        std::println("[PASS] Verified 26-bone AAA Wuxia rig, cape/plume chain, 18 choreographed clips & HandR motion (delta={:.2f}m)", handDelta);
+    }
+
     return 0;
 }

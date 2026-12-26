@@ -56,7 +56,16 @@ struct AnimatorComponent {
     float playbackSpeed = 1.0f;
     bool playing = true;
     bool looping = true;
-    std::vector<Mat4> bonePalette;
+    std::vector<Mat4> bonePalette;        // Skinning palette (globals * IBM for glTF)
+    std::vector<Mat4> globalBoneMatrices; // Pure model-space bone transforms (for Bone Socket weapon attachment!)
+
+    // Procedural secondary motion (spring cape, swaying phoenix plumes, torso banking)
+    Vec3 proceduralVelocity{};
+    float proceduralTurnRate = 0.0f; // deg/s yaw rate
+    float proceduralTime = 0.0f;
+    float capePitchSpring = 0.0f;
+    float capeRollSpring = 0.0f;
+    float torsoLeanSpring = 0.0f;
 
     void playClip(std::uint32_t clipIndex, float crossFadeSec = 0.2f) noexcept {
         if (clipIndex == currentClip) return;
@@ -66,6 +75,25 @@ struct AnimatorComponent {
         currentTime = 0.0f;
         blendDuration = std::max(0.0f, crossFadeSec);
         blendTimer = (blendDuration > 1e-4f) ? 0.0f : 1.0f;
+    }
+
+    void playClip(std::uint32_t clipIndex, float crossFadeSec, bool loop, bool forceRestart = false) noexcept {
+        looping = loop;
+        if (clipIndex == currentClip && !forceRestart) return;
+        prevClip = currentClip;
+        prevTime = currentTime;
+        currentClip = clipIndex;
+        currentTime = 0.0f;
+        blendDuration = std::max(0.0f, crossFadeSec);
+        blendTimer = (blendDuration > 1e-4f) ? 0.0f : 1.0f;
+    }
+
+    bool playClipByName(const Skeleton& skel, std::string_view name, float crossFadeSec = 0.12f, bool loop = true, bool forceRestart = false) noexcept {
+        if (const auto idx = skel.findClipByName(name)) {
+            playClip(*idx, crossFadeSec, loop, forceRestart);
+            return true;
+        }
+        return false;
     }
 };
 
@@ -100,6 +128,15 @@ struct RigidBodyComponent {
     PhysicsBodyId bodyId = kInvalidPhysicsBody;
     std::string propKind = "crate"; // "crate" or "sphere" for scene serialization
     bool isDynamic = true;
+};
+
+struct BoneAttachmentComponent {
+    Entity targetCharacter = kNullEntity;
+    std::uint32_t boneIndex = 0;
+    Vec3 localPosition{0.0f, 0.0f, 0.0f};
+    Vec3 localRotationDeg{0.0f, 0.0f, 0.0f};
+    Vec3 localScale{1.0f, 1.0f, 1.0f};
+    bool enabled = true;
 };
 
 // Backed by EnTT (entt::registry) via PIMPL to keep C++23 module builds clean and fast.
@@ -152,6 +189,11 @@ public:
     RigidBodyComponent* tryGetRigidBody(Entity e);
     const RigidBodyComponent* tryGetRigidBody(Entity e) const;
     void syncRigidBodiesFromPhysics(const PhysicsWorld& physics);
+
+    BoneAttachmentComponent& addBoneAttachment(Entity e, const BoneAttachmentComponent& comp);
+    BoneAttachmentComponent* tryGetBoneAttachment(Entity e);
+    const BoneAttachmentComponent* tryGetBoneAttachment(Entity e) const;
+    Mat4 boneWorldMatrix(Entity character, std::uint32_t boneIndex) const;
 
     // Fast EnTT view iteration helpers
     void forEachRenderable(const std::function<void(Entity, const Mat4&, const MeshRendererComponent&)>& fn) const;

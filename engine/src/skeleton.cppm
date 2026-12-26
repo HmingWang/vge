@@ -81,6 +81,61 @@ struct Skeleton {
         return fallbackStand.value_or(0u);
     }
 
+    std::optional<std::uint32_t> findClipByName(std::string_view name) const noexcept {
+        for (std::uint32_t i = 0; i < static_cast<std::uint32_t>(clips.size()); ++i) {
+            if (clips[i].name == name) return i;
+        }
+        for (std::uint32_t i = 0; i < static_cast<std::uint32_t>(clips.size()); ++i) {
+            if (clips[i].name.starts_with(name)) return i;
+        }
+        return std::nullopt;
+    }
+
+    std::optional<std::uint32_t> findBoneIndex(std::string_view name) const noexcept {
+        for (std::uint32_t i = 0; i < static_cast<std::uint32_t>(bones.size()); ++i) {
+            if (bones[i].name == name) return i;
+        }
+        return std::nullopt;
+    }
+
+    // Smart lookup for right/left hand socket bone (works with WoW M2, wow.export, Mixamo, and custom rigs)
+    std::uint32_t findHandBoneIndex(bool rightHand = true) const noexcept {
+        if (bones.empty()) return 0;
+        auto toLower = [](std::string_view sv) {
+            std::string s(sv);
+            for (char& ch : s) {
+                if (ch >= 'A' && ch <= 'Z') ch = static_cast<char>(ch - 'A' + 'a');
+            }
+            return s;
+        };
+
+        const std::vector<std::string_view> exactPriority = rightHand
+            ? std::vector<std::string_view>{"att_handright", "handright", "righthand", "hand_r", "hand.r", "handr", "palmr", "weapon_r", "r_hand", "rhand", "right_wrist", "wrist_r", "rightarm", "arm_r"}
+            : std::vector<std::string_view>{"att_handleft", "handleft", "lefthand", "hand_l", "hand.l", "handl", "palml", "weapon_l", "l_hand", "lhand", "left_wrist", "wrist_l", "leftarm", "arm_l"};
+
+        for (std::string_view key : exactPriority) {
+            for (std::uint32_t i = 0; i < static_cast<std::uint32_t>(bones.size()); ++i) {
+                const std::string lower = toLower(bones[i].name);
+                if (lower.find(key) != std::string::npos) {
+                    // Prefer joint over *_p pivot node in wow.export rigs
+                    if (lower.ends_with("_p") && i + 1 < static_cast<std::uint32_t>(bones.size())) {
+                        const std::string nextLower = toLower(bones[i + 1].name);
+                        if (nextLower == lower.substr(0, lower.size() - 2)) return i + 1;
+                    }
+                    return i;
+                }
+            }
+        }
+        // Fallback: pick any "hand" or "weapon" bone
+        for (std::uint32_t i = 0; i < static_cast<std::uint32_t>(bones.size()); ++i) {
+            const std::string lower = toLower(bones[i].name);
+            if (lower.find("hand") != std::string::npos || lower.find("weapon") != std::string::npos) {
+                return i;
+            }
+        }
+        return static_cast<std::uint32_t>(std::min<std::size_t>(bones.size() - 1, bones.size() > 2 ? 2 : 0));
+    }
+
     // Samples TRS for a single skeleton node at `timeSec` within `clipIndex`
     void sampleNodeTRS(
         std::size_t nodeIdx,
@@ -123,7 +178,8 @@ struct Skeleton {
         std::size_t prevClip,
         float prevTimeSec,
         float blendWeight, // 0 = prevClip, 1 = currentClip
-        std::vector<Mat4>& outPalette
+        std::vector<Mat4>& outPalette,
+        std::vector<Mat4>* outGlobalMatrices = nullptr
     ) const {
         const std::size_t n = bones.size();
         if (n == 0) {
@@ -185,6 +241,10 @@ struct Skeleton {
             (void)computeGlobal(computeGlobal, i);
         }
 
+        if (outGlobalMatrices) {
+            *outGlobalMatrices = globals;
+        }
+
         if (mode == SkinningMode::GltfInverseBind && !skinJoints.empty()) {
             const std::size_t jCount = skinJoints.size();
             outPalette.resize(jCount);
@@ -211,7 +271,10 @@ private:
         const auto& k1 = *it;
         const auto& k0 = *(it - 1);
         const float span = std::max(1e-6f, k1.timeSec - k0.timeSec);
-        const float alpha = std::clamp((timeSec - k0.timeSec) / span, 0.0f, 1.0f);
+        const float t = std::clamp((timeSec - k0.timeSec) / span, 0.0f, 1.0f);
+        // Smooth Hermite ease blended with linear for snappy yet fluid martial-arts motion
+        const float smoothT = t * t * (3.0f - 2.0f * t);
+        const float alpha = t * 0.35f + smoothT * 0.65f;
         return lerp(k0.value, k1.value, alpha);
     }
 
@@ -224,7 +287,9 @@ private:
         const auto& k1 = *it;
         const auto& k0 = *(it - 1);
         const float span = std::max(1e-6f, k1.timeSec - k0.timeSec);
-        const float alpha = std::clamp((timeSec - k0.timeSec) / span, 0.0f, 1.0f);
+        const float t = std::clamp((timeSec - k0.timeSec) / span, 0.0f, 1.0f);
+        const float smoothT = t * t * (3.0f - 2.0f * t);
+        const float alpha = t * 0.35f + smoothT * 0.65f;
         return Quat::slerp(k0.value, k1.value, alpha);
     }
 };

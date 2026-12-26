@@ -190,7 +190,7 @@ private:
 
         if (m_config.enableDepth) {
             m_depthFormat = m_ctx->findDepthFormat();
-            m_depthImage = Image::createDepthAttachment(*m_allocator, m_extent, m_depthFormat);
+            m_depthImage = Image::createDepthAttachment(*m_allocator, m_extent, m_depthFormat, true);
         } else {
             m_depthFormat = vk::Format::eUndefined;
         }
