@@ -53,6 +53,10 @@
     - **`RG16F` GTAO + 屏幕空间接触阴影 + 电影级色调映射**：半分辨率 AO 通道升级为 `RG16F`（`R = 16-tap 旋转半球 GTAO`、`G = 8-step 太阳方向接触阴影`），并由深度感知双边模糊同时滤波；`tonemap.frag` 升级为 **Stephen Hill ACES RRT+ODT** 与增强版 **AgX Cinema**，搭配 0.18 中灰枢轴对比度与亮度感知 AO。
     - **26 骨 AAA 雕塑级武侠角色与 18 套武术动作**：内置 **天命人（Destined One）**（紧箍咒、凤翅紫金冠、双 1.4m 雉鸡翎、明代山文甲 PBR 贴图与绯红披风）、**黑风大王** 与 **黑风妖将** 三套平滑放样建模角色，完整配备 `Stand` / `Walk` / `Run` / `Jump` / `Attack_Light1..5` / `Attack_Heavy_Smash` / `Attack_Heavy_Pillar` / `Attack_Heavy_Thrust` / `Dodge_Roll` / `Block_Guard` / `Spell_Cast` / `Hit_Flinch` / `Stagger_Kneel` / `Death_Fall` 共 18 套多关键帧动作。
     - **Hermite 平滑插值与程序化布料/翎毛物理**：`Skeleton` 采样引入 Hermite 缓动与线性混合，兼顾打击爆发力与动作流畅度；`Scene::update()` 实时驱动 `CapeUpper/Mid/Lower` 与 `PlumeL/R` 弹簧摆动与转弯侧倾。
+14. **VGE 2.2 真 HDR 立方体天空盒子与多层全局光照 GI（`vge:environment`）**
+    - **Vulkan HDR Cubemap 天空盒（`RGBA16F` 6 面 + 多级 Mip）**：内置 4 套 360° 山峦全景程序化天空盒（**晚霞群峰 / 云海破晓 / 血月星空 / 水墨青岚**，含三层无缝山脉剪影、星河、血月月海与云海），并支持拖入/加载任意等距柱状 `.hdr` / `.png` / `.jpg` HDRI 全景贴图（`stbi_loadf`）。
+    - **L2 球谐函数（SH9）漫反射 GI + 5 级 GGX 预滤波镜面环境贴图**：实时将天空盒投影为 9 阶球谐辐照度系数（通过能量守恒校验）并生成 5 级 GGX 重要性采样预滤波 Cubemap，配合天空遮蔽（Sky Visibility）与多级暖色庭院反弹 GI。
+    - **实时半分辨率屏幕空间全局光照（SSGI）**：新增 `ssgi.frag`（8 方向余弦加权半球 6 步光线步进）与 `ssgi_blur.frag`（5×5 深度感知双边降噪），计算朱漆立柱、日光石板、青铜香炉与 HDR 刀光火花的动态彩色间接反弹光，并支持 **16 个 SPIR-V 着色器** 与 **动态昼夜循环（Time of Day）**。
 
 ## 目录结构
 

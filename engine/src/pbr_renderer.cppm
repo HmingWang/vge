@@ -7,6 +7,7 @@ import :context;
 import :allocator;
 import :buffer;
 import :image;
+import :environment;
 import :swapchain;
 import :descriptor;
 import :pipeline;
@@ -46,6 +47,21 @@ struct PbrRenderSettings {
     float ambientStrength = 0.36f;
     float iblStrength = 1.0f;
     bool  enableSkyDome = true;
+
+    // 2b. HDR Cubemap Skybox & Global Illumination (L2 SH9 + Prefiltered IBL + Real-Time SSGI)
+    int   skyboxPreset = 0; // 0=BlackWindDusk, 1=GoldenDawn, 2=BloodMoonNight, 3=JadeMountainMist, 4=CustomHdri
+    bool  enableSkyboxCubemap = true;
+    float skyboxRotationDeg = 0.0f;
+    float skyboxExposure = 1.0f;
+    float giStrength = 1.15f;
+    float skyVisibilityStrength = 0.65f;
+    float multiBounceStrength = 0.45f;
+    bool  enableSsgi = true;
+    float ssgiIntensity = 0.85f;
+    float ssgiRadius = 3.2f;
+    bool  enableDynamicTimeOfDay = false;
+    float timeOfDayHours = 17.4f;
+    float timeOfDaySpeed = 0.35f;
 
     // 3. Height Fog & Volumetric Sun God-Rays
     bool  enableFog = true;
@@ -103,6 +119,9 @@ struct PbrRenderSettings {
                 godRayWeight = 0.38f;
                 toneMapper = 1;
                 exposure = 1.12f; contrast = 1.06f; saturation = 1.12f; colorTempShift = 0.08f;
+                skyboxPreset = 0; skyboxExposure = 1.05f; giStrength = 1.18f;
+                skyVisibilityStrength = 0.65f; multiBounceStrength = 0.48f; ssgiIntensity = 0.88f;
+                timeOfDayHours = 17.4f;
                 break;
             case 1: // Golden Dawn (禅院破晓)
                 sunAzimuthDeg = -36.0f; sunElevationDeg = 34.0f; sunIntensity = 4.8f;
@@ -116,6 +135,9 @@ struct PbrRenderSettings {
                 fogBaseHeight = -1.0f; fogHeightFalloff = 0.09f; fogMieScatter = 0.55f;
                 godRayWeight = 0.32f;
                 exposure = 1.02f; contrast = 1.04f; saturation = 1.06f; colorTempShift = 0.04f;
+                skyboxPreset = 1; skyboxExposure = 1.02f; giStrength = 1.22f;
+                skyVisibilityStrength = 0.62f; multiBounceStrength = 0.52f; ssgiIntensity = 0.78f;
+                timeOfDayHours = 6.8f;
                 break;
             case 2: // Blood Moon Boss (血月妖雾)
                 sunAzimuthDeg = 18.0f; sunElevationDeg = 28.0f; sunIntensity = 3.8f;
@@ -129,6 +151,9 @@ struct PbrRenderSettings {
                 fogBaseHeight = -1.0f; fogHeightFalloff = 0.07f; fogMieScatter = 0.85f;
                 godRayWeight = 0.44f;
                 exposure = 1.24f; contrast = 1.14f; saturation = 1.18f; colorTempShift = 0.16f;
+                skyboxPreset = 2; skyboxExposure = 1.15f; giStrength = 1.05f;
+                skyVisibilityStrength = 0.72f; multiBounceStrength = 0.38f; ssgiIntensity = 0.92f;
+                timeOfDayHours = 22.5f;
                 break;
             case 3: // Jade Mist (青岚仙雾)
             default:
@@ -143,6 +168,9 @@ struct PbrRenderSettings {
                 fogBaseHeight = -0.5f; fogHeightFalloff = 0.065f; fogMieScatter = 0.42f;
                 godRayWeight = 0.28f;
                 exposure = 1.06f; contrast = 1.03f; saturation = 0.96f; colorTempShift = -0.14f;
+                skyboxPreset = 3; skyboxExposure = 1.00f; giStrength = 1.20f;
+                skyVisibilityStrength = 0.58f; multiBounceStrength = 0.50f; ssgiIntensity = 0.72f;
+                timeOfDayHours = 10.5f;
                 break;
         }
     }
@@ -150,20 +178,22 @@ struct PbrRenderSettings {
     void applyQualityPreset(int qualityId) noexcept {
         if (qualityId == 0) { // Cinematic Epic (UE5-style)
             enableShadows = true; shadowSoftness = 1.15f;
-            enableSkyDome = true; enableFog = true; enableGodRays = true;
+            enableSkyDome = true; enableSkyboxCubemap = true; enableFog = true; enableGodRays = true;
             enableSsao = true; ssaoIntensity = 1.20f;
+            enableSsgi = true; ssgiIntensity = 0.85f;
             enableBloom = true; bloomIntensity = 0.44f;
             enableFxaa = true; enableToneMapping = true; enableVignette = true;
         } else if (qualityId == 1) { // High
             enableShadows = true; shadowSoftness = 0.90f;
-            enableSkyDome = true; enableFog = true; enableGodRays = false;
+            enableSkyDome = true; enableSkyboxCubemap = true; enableFog = true; enableGodRays = false;
             enableSsao = true; ssaoIntensity = 0.95f;
+            enableSsgi = true; ssgiIntensity = 0.60f;
             enableBloom = true; bloomIntensity = 0.34f;
             enableFxaa = true; enableToneMapping = true; enableVignette = true;
         } else { // Performance
             enableShadows = true; shadowSoftness = 0.55f;
-            enableSkyDome = true; enableFog = true; enableGodRays = false;
-            enableSsao = false; enableBloom = false;
+            enableSkyDome = true; enableSkyboxCubemap = true; enableFog = true; enableGodRays = false;
+            enableSsao = false; enableSsgi = false; enableBloom = false;
             enableFxaa = false; enableToneMapping = true; enableVignette = false;
         }
     }
@@ -188,9 +218,11 @@ public:
       , m_assets(&assets)
       , m_shadowSampler(Sampler::createShadowSampler(allocator.context()))
       , m_linearClampSampler(Sampler::createClampLinear(allocator.context()))
-      , m_nearestClampSampler(Sampler::createClampNearest(allocator.context())) {
+      , m_nearestClampSampler(Sampler::createClampNearest(allocator.context()))
+      , m_cubemapSampler(Sampler::createCubemapLinear(allocator.context())) {
         m_supportsWireframe = m_ctx->physicalDevice().getFeatures().fillModeNonSolid == vk::True;
 
+        rebuildEnvironmentMap();
         createOffscreenTargets(swapchain.extent());
         createDescriptors();
         updateResolutionDescriptors();
@@ -213,6 +245,43 @@ public:
     bool supportsWireframe() const noexcept { return m_supportsWireframe; }
     std::uint32_t lastDrawnMeshes() const noexcept { return m_lastDrawnMeshes; }
     std::uint32_t lastCulledMeshes() const noexcept { return m_lastCulledMeshes; }
+    const std::string& activeSkyboxName() const noexcept { return m_envMap.name; }
+
+    void rebuildEnvironmentMap() {
+        m_ctx->waitIdle();
+        const int p = std::clamp(m_settings.skyboxPreset, 0, 3);
+        const SkyboxBakeParams params{
+            .preset = static_cast<SkyboxPreset>(p),
+            .sunDir = computeSunDirection(),
+            .sunColor = m_settings.sunColor,
+            .sunIntensity = m_settings.sunIntensity,
+            .zenithColor = m_settings.skyZenithColor,
+            .horizonColor = m_settings.skyHorizonColor,
+            .fogColor = m_settings.fogColor,
+            .cloudCoverage = m_settings.cloudCoverage,
+            .envSize = 256,
+            .prefilterSize = 64,
+        };
+        const SkyboxBakeData bake = bakeProceduralSkybox(params);
+        m_envMap = EnvironmentMap::upload(*m_allocator, bake);
+        m_bakedSkyboxPreset = p;
+        if (m_settings.skyboxPreset == 4) m_settings.skyboxPreset = p;
+        if (!m_sceneSets.empty()) {
+            updateSceneEnvironmentDescriptors();
+        }
+    }
+
+    void loadHdriSkybox(const std::filesystem::path& path) {
+        m_ctx->waitIdle();
+        const SkyboxBakeData bake = bakeSkyboxFromEquirectangularFile(path, 256, 64);
+        m_envMap = EnvironmentMap::upload(*m_allocator, bake);
+        m_settings.skyboxPreset = static_cast<int>(SkyboxPreset::CustomHdri);
+        m_bakedSkyboxPreset = m_settings.skyboxPreset;
+        m_settings.enableSkyboxCubemap = true;
+        if (!m_sceneSets.empty()) {
+            updateSceneEnvironmentDescriptors();
+        }
+    }
 
     void renderFrame(
         const FrameContext& frame,
@@ -222,6 +291,11 @@ public:
         std::span<const VfxVertex> vfxVertices = {},
         float elapsedTimeSec = 0.0f
     ) {
+        if (m_settings.skyboxPreset != m_bakedSkyboxPreset &&
+            m_settings.skyboxPreset >= 0 && m_settings.skyboxPreset <= 3) {
+            rebuildEnvironmentMap();
+        }
+
         const std::array<Mat4, 3> cascades = computeCascadeMatrices();
         extractFrustumPlanes(camera.proj * camera.view);
         updateSceneUbo(frame.frameIndex, scene, camera, cascades, elapsedTimeSec);
@@ -236,8 +310,10 @@ public:
 
         const auto shadowRes   = m_renderGraph.importImage("CSM Shadow Atlas (4096x2048 D32F)", m_shadowAtlas, RGUsage::Undefined);
         const auto hdrRes      = m_renderGraph.importImage("HDR Color (RGBA16F)", m_hdrColor, RGUsage::Undefined);
-        const auto ssaoRawRes  = m_renderGraph.importImage("SSAO Half-Res (R16F)", m_ssaoRaw, RGUsage::Undefined);
-        const auto ssaoBlurRes = m_renderGraph.importImage("SSAO Bilateral Blur (R16F)", m_ssaoBlur, RGUsage::Undefined);
+        const auto ssaoRawRes  = m_renderGraph.importImage("SSAO Half-Res (RG16F)", m_ssaoRaw, RGUsage::Undefined);
+        const auto ssaoBlurRes = m_renderGraph.importImage("SSAO Bilateral Blur (RG16F)", m_ssaoBlur, RGUsage::Undefined);
+        const auto ssgiRawRes  = m_renderGraph.importImage("SSGI Half-Res (RGBA16F)", m_ssgiRaw, RGUsage::Undefined);
+        const auto ssgiBlurRes = m_renderGraph.importImage("SSGI Bilateral Blur (RGBA16F)", m_ssgiBlur, RGUsage::Undefined);
         const auto ldrRes      = m_renderGraph.importImage("LDR Composite (RGBA16F)", m_ldrColor, RGUsage::Undefined);
 
         std::array<RGResourceHandle, kBloomMipCount> bloomRes{};
@@ -313,6 +389,32 @@ public:
             }
         );
 
+        // Pass 4b: Half-Res Real-Time Screen-Space Global Illumination (SSGI)
+        m_renderGraph.addPass(
+            "4b. SSGI Raymarch (Half-Res)",
+            [&](RGPassBuilder& b) {
+                b.read(hdrRes, RGUsage::SampledFragment);
+                b.read(depthRes, RGUsage::DepthReadOnly);
+                b.write(ssgiRawRes, RGUsage::ColorAttachmentWrite);
+            },
+            [this, &frame](const vk::raii::CommandBuffer& cmd) {
+                recordSsgiPass(cmd, frame);
+            }
+        );
+
+        // Pass 4c: SSGI Depth-Aware Bilateral Denoise
+        m_renderGraph.addPass(
+            "4c. SSGI Bilateral Denoise",
+            [&](RGPassBuilder& b) {
+                b.read(ssgiRawRes, RGUsage::SampledFragment);
+                b.read(depthRes, RGUsage::DepthReadOnly);
+                b.write(ssgiBlurRes, RGUsage::ColorAttachmentWrite);
+            },
+            [this](const vk::raii::CommandBuffer& cmd) {
+                recordSsgiBlurPass(cmd);
+            }
+        );
+
         // Pass 5..9: Dual-Kawase Bloom Downsample Pyramid (5 Mips, Karis anti-firefly)
         for (std::uint32_t i = 0; i < kBloomMipCount; ++i) {
             const auto srcRes = (i == 0) ? hdrRes : bloomRes[i - 1];
@@ -343,14 +445,15 @@ public:
             );
         }
 
-        // Pass 11: Cinematic Composite (SSAO + God-Rays + Bloom + CA + ACES/AgX + Color Grade)
+        // Pass 11: Cinematic Composite (SSAO + SSGI + God-Rays + Bloom + CA + ACES/AgX + Color Grade)
         m_renderGraph.addPass(
-            "7. ToneMap / AgX / GodRays",
+            "7. ToneMap / AgX / GodRays / GI",
             [&](RGPassBuilder& b) {
                 b.read(hdrRes, RGUsage::SampledFragment);
                 b.read(bloomRes[0], RGUsage::SampledFragment);
                 b.read(ssaoBlurRes, RGUsage::SampledFragment);
                 b.read(depthRes, RGUsage::DepthReadOnly);
+                b.read(ssgiBlurRes, RGUsage::SampledFragment);
                 b.write(ldrRes, RGUsage::ColorAttachmentWrite);
             },
             [this, &frame](const vk::raii::CommandBuffer& cmd) {
@@ -410,6 +513,9 @@ private:
         Vec4 fogHeightParams;   // x=baseHeight, y=heightFalloff, z=mieScatter, w=godRayWeight
         Vec4 params;            // x=pointLightCount, y=enableShadows, z=iblStrength, w=exposure
         std::array<GpuPointLight, kMaxPointLights> pointLights{};
+        Vec4 skyboxParams;      // x=skyboxRotRad, y=skyboxExposure, z=useCubemap, w=giStrength
+        Vec4 giParams;          // x=ssgiIntensity, y=ssgiRadius, z=skyVisibility, w=multiBounceStrength
+        std::array<Vec4, 9> shCoeffs{};
     };
 
     struct ShadowPush {
@@ -435,6 +541,13 @@ private:
         float enabled = 1.0f;
     };
 
+    struct SsgiPush {
+        float radius = 3.2f;
+        float intensity = 0.85f;
+        float thickness = 1.25f;
+        float enabled = 1.0f;
+    };
+
     struct BloomDownPush {
         Vec2 srcTexelSize{};
         float threshold = 1.05f;
@@ -455,6 +568,7 @@ private:
         float exposure = 1.08f;
         float bloomIntensity = 0.42f;
         float ssaoIntensity = 1.15f;
+        float ssgiIntensity = 0.85f;
         float contrast = 1.06f;
         float saturation = 1.10f;
         float colorTempShift = 0.08f;
@@ -463,7 +577,10 @@ private:
         float chromaticAberration = 0.0010f;
         float godRayWeight = 0.34f;
         std::uint32_t toneMapper = 1;
-        std::uint32_t flags = 0x1F;
+        std::uint32_t flags = 0x3F;
+        float pad0 = 0.0f;
+        float pad1 = 0.0f;
+        float pad2 = 0.0f;
     };
 
     struct FxaaPush {
@@ -483,6 +600,8 @@ private:
         const vk::Extent2D half = halfExtent(extent, 1);
         m_ssaoRaw  = Image::createColorAttachment(*m_allocator, half, vk::Format::eR16G16Sfloat, vk::ImageUsageFlagBits::eSampled);
         m_ssaoBlur = Image::createColorAttachment(*m_allocator, half, vk::Format::eR16G16Sfloat, vk::ImageUsageFlagBits::eSampled);
+        m_ssgiRaw  = Image::createColorAttachment(*m_allocator, half, vk::Format::eR16G16B16A16Sfloat, vk::ImageUsageFlagBits::eSampled);
+        m_ssgiBlur = Image::createColorAttachment(*m_allocator, half, vk::Format::eR16G16B16A16Sfloat, vk::ImageUsageFlagBits::eSampled);
 
         for (std::uint32_t i = 0; i < kBloomMipCount; ++i) {
             const vk::Extent2D mipExt = halfExtent(extent, i + 1);
@@ -501,11 +620,13 @@ private:
     }
 
     void createDescriptors() {
-        // Set 0: Global Scene UBO + CSM Shadow Atlas + Bone Palette SSBO
+        // Set 0: Global Scene UBO + CSM Shadow Atlas + Bone Palette SSBO + Skybox & Prefilter Cubemaps
         m_sceneLayout = DescriptorSetLayoutBuilder{}
             .addBinding(0, vk::DescriptorType::eUniformBuffer, vk::ShaderStageFlagBits::eVertex | vk::ShaderStageFlagBits::eFragment)
             .addBinding(1, vk::DescriptorType::eCombinedImageSampler, vk::ShaderStageFlagBits::eFragment)
             .addBinding(2, vk::DescriptorType::eStorageBuffer, vk::ShaderStageFlagBits::eVertex)
+            .addBinding(3, vk::DescriptorType::eCombinedImageSampler, vk::ShaderStageFlagBits::eFragment)
+            .addBinding(4, vk::DescriptorType::eCombinedImageSampler, vk::ShaderStageFlagBits::eFragment)
             .build(*m_ctx);
 
         // Single-texture layout (Bloom Down/Up, SSAO raw, FXAA)
@@ -513,26 +634,27 @@ private:
             .addBinding(0, vk::DescriptorType::eCombinedImageSampler, vk::ShaderStageFlagBits::eFragment)
             .build(*m_ctx);
 
-        // Two-texture layout (SSAO bilateral blur: raw AO + depth)
+        // Two-texture layout (SSAO bilateral blur / SSGI raymarch / SSGI blur)
         m_ssaoBlurLayout = DescriptorSetLayoutBuilder{}
             .addBinding(0, vk::DescriptorType::eCombinedImageSampler, vk::ShaderStageFlagBits::eFragment)
             .addBinding(1, vk::DescriptorType::eCombinedImageSampler, vk::ShaderStageFlagBits::eFragment)
             .build(*m_ctx);
 
-        // Composite Post layout (HDR + Bloom + SSAO + Depth)
+        // Composite Post layout (HDR + Bloom + SSAO + Depth + SSGI)
         m_postLayout = DescriptorSetLayoutBuilder{}
             .addBinding(0, vk::DescriptorType::eCombinedImageSampler, vk::ShaderStageFlagBits::eFragment)
             .addBinding(1, vk::DescriptorType::eCombinedImageSampler, vk::ShaderStageFlagBits::eFragment)
             .addBinding(2, vk::DescriptorType::eCombinedImageSampler, vk::ShaderStageFlagBits::eFragment)
             .addBinding(3, vk::DescriptorType::eCombinedImageSampler, vk::ShaderStageFlagBits::eFragment)
+            .addBinding(4, vk::DescriptorType::eCombinedImageSampler, vk::ShaderStageFlagBits::eFragment)
             .build(*m_ctx);
 
         static constexpr std::array poolRatios{
             PoolSizeRatio{vk::DescriptorType::eUniformBuffer, 1.0f},
             PoolSizeRatio{vk::DescriptorType::eStorageBuffer, 1.0f},
-            PoolSizeRatio{vk::DescriptorType::eCombinedImageSampler, 4.0f},
+            PoolSizeRatio{vk::DescriptorType::eCombinedImageSampler, 6.0f},
         };
-        m_descriptorPool = DescriptorAllocator(*m_ctx, kMaxFramesInFlight + 24, poolRatios);
+        m_descriptorPool = DescriptorAllocator(*m_ctx, kMaxFramesInFlight + 32, poolRatios);
 
         m_sceneSets = m_descriptorPool.allocateMany(*m_sceneLayout, kMaxFramesInFlight);
         m_sceneUbos.reserve(kMaxFramesInFlight);
@@ -554,15 +676,28 @@ private:
                 .writeBuffer(0, m_sceneUbos[i])
                 .writeImage(1, m_shadowAtlas, m_shadowSampler, vk::ImageLayout::eShaderReadOnlyOptimal)
                 .writeBuffer(2, m_boneBuffers[i], vk::DescriptorType::eStorageBuffer)
+                .writeImage(3, m_envMap.skyboxCube, m_cubemapSampler, vk::ImageLayout::eShaderReadOnlyOptimal)
+                .writeImage(4, m_envMap.prefilterCube, m_cubemapSampler, vk::ImageLayout::eShaderReadOnlyOptimal)
                 .update(*m_ctx, *m_sceneSets[i]);
         }
 
         m_ssaoSet = m_descriptorPool.allocate(*m_singleTexLayout);
         m_ssaoBlurSet = m_descriptorPool.allocate(*m_ssaoBlurLayout);
+        m_ssgiSet = m_descriptorPool.allocate(*m_ssaoBlurLayout);
+        m_ssgiBlurSet = m_descriptorPool.allocate(*m_ssaoBlurLayout);
         m_bloomDownSets = m_descriptorPool.allocateMany(*m_singleTexLayout, kBloomMipCount);
         m_bloomUpSets = m_descriptorPool.allocateMany(*m_singleTexLayout, kBloomMipCount - 1);
         m_postSet = m_descriptorPool.allocate(*m_postLayout);
         m_fxaaSet = m_descriptorPool.allocate(*m_singleTexLayout);
+    }
+
+    void updateSceneEnvironmentDescriptors() {
+        for (std::uint32_t i = 0; i < kMaxFramesInFlight; ++i) {
+            DescriptorWriter{}
+                .writeImage(3, m_envMap.skyboxCube, m_cubemapSampler, vk::ImageLayout::eShaderReadOnlyOptimal)
+                .writeImage(4, m_envMap.prefilterCube, m_cubemapSampler, vk::ImageLayout::eShaderReadOnlyOptimal)
+                .update(*m_ctx, *m_sceneSets[i]);
+        }
     }
 
     void updateResolutionDescriptors() {
@@ -574,6 +709,16 @@ private:
             .writeImage(0, m_ssaoRaw, m_linearClampSampler, vk::ImageLayout::eShaderReadOnlyOptimal)
             .writeImage(1, m_swapchain->depthImageView(), m_nearestClampSampler, vk::ImageLayout::eDepthReadOnlyOptimal)
             .update(*m_ctx, *m_ssaoBlurSet);
+
+        DescriptorWriter{}
+            .writeImage(0, m_hdrColor, m_linearClampSampler, vk::ImageLayout::eShaderReadOnlyOptimal)
+            .writeImage(1, m_swapchain->depthImageView(), m_nearestClampSampler, vk::ImageLayout::eDepthReadOnlyOptimal)
+            .update(*m_ctx, *m_ssgiSet);
+
+        DescriptorWriter{}
+            .writeImage(0, m_ssgiRaw, m_linearClampSampler, vk::ImageLayout::eShaderReadOnlyOptimal)
+            .writeImage(1, m_swapchain->depthImageView(), m_nearestClampSampler, vk::ImageLayout::eDepthReadOnlyOptimal)
+            .update(*m_ctx, *m_ssgiBlurSet);
 
         for (std::uint32_t i = 0; i < kBloomMipCount; ++i) {
             const Image& src = (i == 0) ? m_hdrColor : m_bloomMips[i - 1];
@@ -592,6 +737,7 @@ private:
             .writeImage(1, m_bloomMips[0], m_linearClampSampler, vk::ImageLayout::eShaderReadOnlyOptimal)
             .writeImage(2, m_ssaoBlur, m_linearClampSampler, vk::ImageLayout::eShaderReadOnlyOptimal)
             .writeImage(3, m_swapchain->depthImageView(), m_nearestClampSampler, vk::ImageLayout::eDepthReadOnlyOptimal)
+            .writeImage(4, m_ssgiBlur, m_linearClampSampler, vk::ImageLayout::eShaderReadOnlyOptimal)
             .update(*m_ctx, *m_postSet);
 
         DescriptorWriter{}
@@ -608,6 +754,8 @@ private:
         auto fullVert      = ShaderModule::fromFile(*m_ctx, shaderDir / "tonemap.vert.spv");
         auto ssaoFrag      = ShaderModule::fromFile(*m_ctx, shaderDir / "ssao.frag.spv");
         auto ssaoBlurFrag  = ShaderModule::fromFile(*m_ctx, shaderDir / "ssao_blur.frag.spv");
+        auto ssgiFrag      = ShaderModule::fromFile(*m_ctx, shaderDir / "ssgi.frag.spv");
+        auto ssgiBlurFrag  = ShaderModule::fromFile(*m_ctx, shaderDir / "ssgi_blur.frag.spv");
         auto bloomDownFrag = ShaderModule::fromFile(*m_ctx, shaderDir / "bloom_downsample.frag.spv");
         auto bloomUpFrag   = ShaderModule::fromFile(*m_ctx, shaderDir / "bloom_upsample.frag.spv");
         auto toneFrag      = ShaderModule::fromFile(*m_ctx, shaderDir / "tonemap.frag.spv");
@@ -691,6 +839,25 @@ private:
             .setCullMode(vk::CullModeFlagBits::eNone)
             .setDepthTest(false, false)
             .setColorFormat(m_ssaoBlur.format())
+            .setDescriptorSetLayouts({*m_ssaoBlurLayout})
+            .build(*m_ctx);
+
+        // 4b. Half-Res Real-Time SSGI Raymarch
+        m_ssgiPipeline = GraphicsPipelineBuilder{}
+            .setShaders(fullVert, ssgiFrag)
+            .setCullMode(vk::CullModeFlagBits::eNone)
+            .setDepthTest(false, false)
+            .setColorFormat(m_ssgiRaw.format())
+            .setDescriptorSetLayouts({*m_sceneLayout, *m_ssaoBlurLayout})
+            .addPushConstantRange(vk::ShaderStageFlagBits::eFragment, sizeof(SsgiPush))
+            .build(*m_ctx);
+
+        // 4c. SSGI Bilateral Denoise
+        m_ssgiBlurPipeline = GraphicsPipelineBuilder{}
+            .setShaders(fullVert, ssgiBlurFrag)
+            .setCullMode(vk::CullModeFlagBits::eNone)
+            .setDepthTest(false, false)
+            .setColorFormat(m_ssgiBlur.format())
             .setDescriptorSetLayouts({*m_ssaoBlurLayout})
             .build(*m_ctx);
 
@@ -851,6 +1018,19 @@ private:
             m_settings.iblStrength,
             m_settings.exposure,
         };
+        ubo.skyboxParams = {
+            radians(m_settings.skyboxRotationDeg),
+            m_settings.skyboxExposure,
+            m_settings.enableSkyboxCubemap ? 1.0f : 0.0f,
+            m_settings.giStrength,
+        };
+        ubo.giParams = {
+            m_settings.enableSsgi ? m_settings.ssgiIntensity : 0.0f,
+            m_settings.ssgiRadius,
+            m_settings.skyVisibilityStrength,
+            m_settings.multiBounceStrength,
+        };
+        ubo.shCoeffs = m_envMap.irradianceSH.coeffs;
         m_sceneUbos[frameIndex].write(ubo);
     }
 
@@ -1042,6 +1222,30 @@ private:
         cmd.endRendering();
     }
 
+    void recordSsgiPass(const vk::raii::CommandBuffer& cmd, const FrameContext& frame) const {
+        recordFullscreenPass(cmd, m_ssgiRaw);
+        m_ssgiPipeline.bind(cmd);
+        m_ssgiPipeline.bindDescriptorSet(cmd, *m_sceneSets[frame.frameIndex], 0);
+        m_ssgiPipeline.bindDescriptorSet(cmd, *m_ssgiSet, 1);
+        const SsgiPush push{
+            .radius = m_settings.ssgiRadius,
+            .intensity = m_settings.ssgiIntensity,
+            .thickness = 1.25f,
+            .enabled = m_settings.enableSsgi ? 1.0f : 0.0f,
+        };
+        m_ssgiPipeline.pushConstants(cmd, vk::ShaderStageFlagBits::eFragment, push);
+        cmd.draw(3, 1, 0, 0);
+        cmd.endRendering();
+    }
+
+    void recordSsgiBlurPass(const vk::raii::CommandBuffer& cmd) const {
+        recordFullscreenPass(cmd, m_ssgiBlur);
+        m_ssgiBlurPipeline.bind(cmd);
+        m_ssgiBlurPipeline.bindDescriptorSet(cmd, *m_ssgiBlurSet, 0);
+        cmd.draw(3, 1, 0, 0);
+        cmd.endRendering();
+    }
+
     void recordBloomDownPass(const vk::raii::CommandBuffer& cmd, std::uint32_t mipIdx) const {
         recordFullscreenPass(cmd, m_bloomMips[mipIdx]);
         const Image& src = (mipIdx == 0) ? m_hdrColor : m_bloomMips[mipIdx - 1];
@@ -1088,11 +1292,13 @@ private:
         if (m_settings.enableBloom)       flags |= 4u;
         if (m_settings.enableSsao)        flags |= 8u;
         if (m_settings.enableGodRays)     flags |= 16u;
+        if (m_settings.enableSsgi)        flags |= 32u;
 
         const ToneMapPush push{
             .exposure = m_settings.exposure,
             .bloomIntensity = m_settings.bloomIntensity,
             .ssaoIntensity = m_settings.ssaoIntensity,
+            .ssgiIntensity = m_settings.ssgiIntensity,
             .contrast = m_settings.contrast,
             .saturation = m_settings.saturation,
             .colorTempShift = m_settings.colorTempShift,
@@ -1144,11 +1350,16 @@ private:
     Sampler m_shadowSampler;
     Sampler m_linearClampSampler;
     Sampler m_nearestClampSampler;
+    Sampler m_cubemapSampler;
+    EnvironmentMap m_envMap;
+    int m_bakedSkyboxPreset = -1;
     Image m_shadowAtlas;
     Image m_hdrColor;
     Image m_ldrColor;
     Image m_ssaoRaw;
     Image m_ssaoBlur;
+    Image m_ssgiRaw;
+    Image m_ssgiBlur;
     std::array<Image, kBloomMipCount> m_bloomMips{};
 
     vk::raii::DescriptorSetLayout m_sceneLayout{nullptr};
@@ -1166,6 +1377,8 @@ private:
 
     vk::raii::DescriptorSet m_ssaoSet{nullptr};
     vk::raii::DescriptorSet m_ssaoBlurSet{nullptr};
+    vk::raii::DescriptorSet m_ssgiSet{nullptr};
+    vk::raii::DescriptorSet m_ssgiBlurSet{nullptr};
     std::vector<vk::raii::DescriptorSet> m_bloomDownSets;
     std::vector<vk::raii::DescriptorSet> m_bloomUpSets;
     vk::raii::DescriptorSet m_postSet{nullptr};
@@ -1178,6 +1391,8 @@ private:
     Pipeline m_vfxPipeline;
     Pipeline m_ssaoPipeline;
     Pipeline m_ssaoBlurPipeline;
+    Pipeline m_ssgiPipeline;
+    Pipeline m_ssgiBlurPipeline;
     Pipeline m_bloomDownPipeline;
     Pipeline m_bloomUpPipeline;
     Pipeline m_toneMapPipeline;

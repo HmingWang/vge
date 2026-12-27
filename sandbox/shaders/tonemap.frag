@@ -25,17 +25,22 @@ layout(set = 0, binding = 0) uniform SceneUBO {
     vec4 fogHeightParams;
     vec4 params;
     PointLight pointLights[8];
+    vec4 skyboxParams;
+    vec4 giParams;
+    vec4 shCoeffs[9];
 } scene;
 
 layout(set = 1, binding = 0) uniform sampler2D hdrColorTex;
 layout(set = 1, binding = 1) uniform sampler2D bloomTex;
 layout(set = 1, binding = 2) uniform sampler2D ssaoTex;
 layout(set = 1, binding = 3) uniform sampler2D depthTex;
+layout(set = 1, binding = 4) uniform sampler2D ssgiTex;
 
 layout(push_constant) uniform ToneMapPush {
     float exposure;
     float bloomIntensity;
     float ssaoIntensity;
+    float ssgiIntensity;
     float contrast;
     float saturation;
     float colorTempShift;
@@ -45,6 +50,9 @@ layout(push_constant) uniform ToneMapPush {
     float godRayWeight;
     uint toneMapper;
     uint flags;
+    float pad0;
+    float pad1;
+    float pad2;
 } pc;
 
 // 1. Stephen Hill ACES RRT+ODT Fitted Curve (Unreal Engine 5 filmic default!)
@@ -168,12 +176,21 @@ void main() {
         hdr = texture(hdrColorTex, inUV).rgb;
     }
 
-    // Luminance-Aware GTAO + Screen-Space Contact Shadows (keeps sunlit gold & highlights sparkling!)
-    if ((pc.flags & 8u) != 0u && pc.ssaoIntensity > 0.001) {
-        float depth = texture(depthTex, inUV).r;
-        if (depth < 0.9999) {
-            vec2 aoContact = texture(ssaoTex, inUV).rg;
-            float hdrLuma = dot(hdr, vec3(0.2126, 0.7152, 0.0722));
+    // Luminance-Aware GTAO + Screen-Space Contact Shadows + Real-Time SSGI Indirect Bounce
+    float pixelDepth = texture(depthTex, inUV).r;
+    if (pixelDepth < 0.9999) {
+        vec2 aoContact = texture(ssaoTex, inUV).rg;
+        float hdrLuma = dot(hdr, vec3(0.2126, 0.7152, 0.0722));
+
+        // Real-time colored indirect bounce GI (temple pillars, sunlit stone, braziers & VFX)
+        if ((pc.flags & 32u) != 0u && pc.ssgiIntensity > 0.001) {
+            vec4 ssgi = texture(ssgiTex, inUV);
+            float giAo = ((pc.flags & 8u) != 0u) ? mix(0.35, 1.0, aoContact.r) : 1.0;
+            float emissiveGuard = 1.0 - smoothstep(2.0, 7.0, hdrLuma) * 0.6;
+            hdr += ssgi.rgb * pc.ssgiIntensity * giAo * emissiveGuard;
+        }
+
+        if ((pc.flags & 8u) != 0u && pc.ssaoIntensity > 0.001) {
             float aoWeight = clamp(pc.ssaoIntensity, 0.0, 1.4) * (1.0 - smoothstep(0.55, 2.6, hdrLuma));
             hdr *= mix(1.0, aoContact.r, aoWeight);
             hdr *= mix(1.0, aoContact.g, 0.45 * clamp(pc.ssaoIntensity, 0.0, 1.2));

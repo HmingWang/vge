@@ -26,6 +26,9 @@ layout(set = 0, binding = 0) uniform SceneUBO {
     vec4 fogHeightParams;
     vec4 params;
     PointLight pointLights[8];
+    vec4 skyboxParams;
+    vec4 giParams;
+    vec4 shCoeffs[9];
 } scene;
 
 layout(set = 1, binding = 0) uniform sampler2D depthTex;

@@ -556,13 +556,14 @@ int main() {
         std::println("[PASS] Verified all 5 Wuxia spell/dodge/gourd WAV SFX assets");
     }
 
-    // 18. Verify all 14 compiled SPIR-V shaders exist for the UE5 RenderGraph pipeline
+    // 18. Verify all 16 compiled SPIR-V shaders exist for the UE5 RenderGraph pipeline
     {
         const std::filesystem::path spvDir = "build/debug/sandbox/shaders";
         for (const char* spv : {
             "shadow.vert.spv", "pbr.vert.spv", "pbr.frag.spv",
             "sky.vert.spv", "sky.frag.spv",
             "ssao.frag.spv", "ssao_blur.frag.spv",
+            "ssgi.frag.spv", "ssgi_blur.frag.spv",
             "bloom_downsample.frag.spv", "bloom_upsample.frag.spv",
             "tonemap.vert.spv", "tonemap.frag.spv", "fxaa.frag.spv",
             "vfx.vert.spv", "vfx.frag.spv",
@@ -572,7 +573,7 @@ int main() {
                 return 1;
             }
         }
-        std::println("[PASS] Verified all 14 compiled SPIR-V shaders for VGE 2.0 RenderGraph");
+        std::println("[PASS] Verified all 16 compiled SPIR-V shaders for VGE 2.2 RenderGraph");
     }
 
     // 19. Verify Hermite Easing, findClipByName, findBoneIndex & AnimatorComponent API (VGE 2.1)
@@ -700,6 +701,132 @@ int main() {
             return 1;
         }
         std::println("[PASS] Verified 26-bone AAA Wuxia rig, cape/plume chain, 18 choreographed clips & HandR motion (delta={:.2f}m)", handDelta);
+    }
+
+    // 21. Verify float16 conversion, cubemap face directions & L2 SH9 exact energy conservation (VGE 2.2)
+    {
+        for (float v : {0.0f, 0.25f, 0.5f, 1.0f, 12.5f, -3.25f}) {
+            const float rt = vge::halfToFloat(vge::floatToHalf(v));
+            if (std::abs(rt - v) > 1e-2f) {
+                std::println(std::cerr, "FAIL: float16 round-trip {} -> {}", v, rt);
+                return 1;
+            }
+        }
+        if (vge::halfToFloat(vge::floatToHalf(std::numeric_limits<float>::quiet_NaN())) != 0.0f ||
+            !std::isfinite(vge::halfToFloat(vge::floatToHalf(1e9f)))) {
+            std::println(std::cerr, "FAIL: float16 NaN/Inf clamping failed");
+            return 1;
+        }
+
+        for (std::uint32_t f = 0; f < 6; ++f) {
+            const vge::Vec3 d = vge::cubemapFaceDir(f, 0.0f, 0.0f);
+            if (std::abs(vge::length(d) - 1.0f) > 1e-4f) {
+                std::println(std::cerr, "FAIL: cubemapFaceDir face {} not unit length", f);
+                return 1;
+            }
+        }
+
+        // Uniform white sky -> SH9 diffuse irradiance/pi must equal (1,1,1) on all normals!
+        constexpr std::uint32_t kFace = 16;
+        std::vector<vge::Vec3> whiteCube(6ull * kFace * kFace, {1.0f, 1.0f, 1.0f});
+        const vge::SH9Irradiance whiteSH = vge::projectCubemapToSH9(whiteCube, kFace);
+        for (const vge::Vec3 n : {vge::Vec3{0, 1, 0}, vge::Vec3{1, 0, 0}, vge::Vec3{0, 0, -1}, vge::normalize({1, 1, 1})}) {
+            const vge::Vec3 e = whiteSH.evaluate(n);
+            if (std::abs(e.x - 1.0f) > 0.02f || std::abs(e.y - 1.0f) > 0.02f || std::abs(e.z - 1.0f) > 0.02f) {
+                std::println(std::cerr, "FAIL: White SH9 energy conservation ({:.3f}, {:.3f}, {:.3f})", e.x, e.y, e.z);
+                return 1;
+            }
+        }
+
+        // Top-hemisphere directional sky -> +Y must receive strictly more irradiance than -Y
+        std::vector<vge::Vec3> topCube(6ull * kFace * kFace, {0.0f, 0.0f, 0.0f});
+        for (std::uint32_t f = 0; f < 6; ++f) {
+            for (std::uint32_t y = 0; y < kFace; ++y) {
+                const float v = (static_cast<float>(y) + 0.5f) / kFace * 2.0f - 1.0f;
+                for (std::uint32_t x = 0; x < kFace; ++x) {
+                    const float u = (static_cast<float>(x) + 0.5f) / kFace * 2.0f - 1.0f;
+                    const vge::Vec3 d = vge::cubemapFaceDir(f, u, v);
+                    if (d.y > 0.0f) topCube[static_cast<std::size_t>(f) * kFace * kFace + y * kFace + x] = {2.0f, 1.5f, 1.0f};
+                }
+            }
+        }
+        const vge::SH9Irradiance topSH = vge::projectCubemapToSH9(topCube, kFace);
+        if (topSH.evaluate({0, 1, 0}).x <= topSH.evaluate({0, -1, 0}).x * 3.0f) {
+            std::println(std::cerr, "FAIL: Top-hemisphere SH9 directional response invalid");
+            return 1;
+        }
+        std::println("[PASS] Verified float16 codec, 6-face cubemap axes & L2 SH9 energy conservation");
+    }
+
+    // 22. Verify all 4 HDR skybox presets, 5 prefilter mips & Skybox/GI JSON persistence (VGE 2.2)
+    {
+        vge::Vec3 duskAvg{}, jadeAvg{};
+        for (int p = 0; p < 4; ++p) {
+            const vge::SkyboxBakeData bake = vge::bakeProceduralSkybox({
+                .preset = static_cast<vge::SkyboxPreset>(p),
+                .envSize = 64,
+                .prefilterSize = 32,
+            });
+            if (bake.skyboxHalfRGBA.size() != 6ull * 64 * 64 * 4 ||
+                bake.prefilterMipsHalfRGBA.size() != vge::kPrefilterMipLevels) {
+                std::println(std::cerr, "FAIL: Skybox preset {} invalid cubemap/mip sizes", p);
+                return 1;
+            }
+            for (std::uint16_t h : bake.skyboxHalfRGBA) {
+                if (!std::isfinite(vge::halfToFloat(h))) {
+                    std::println(std::cerr, "FAIL: Skybox preset {} contains non-finite half-float", p);
+                    return 1;
+                }
+            }
+            const vge::Vec3 upE = bake.irradianceSH.evaluate({0, 1, 0});
+            if (upE.x + upE.y + upE.z <= 0.01f) {
+                std::println(std::cerr, "FAIL: Skybox preset {} produced zero SH9 irradiance", p);
+                return 1;
+            }
+            if (p == 0) duskAvg = upE;
+            if (p == 3) jadeAvg = upE;
+        }
+        if (vge::length(duskAvg - jadeAvg) < 0.05f) {
+            std::println(std::cerr, "FAIL: Dusk and Jade skybox presets have indistinguishable SH9 irradiance");
+            return 1;
+        }
+
+        vge::PbrRenderSettings rs;
+        rs.skyboxPreset = 2;
+        rs.skyboxRotationDeg = 42.5f;
+        rs.skyboxExposure = 1.37f;
+        rs.giStrength = 1.44f;
+        rs.skyVisibilityStrength = 0.78f;
+        rs.multiBounceStrength = 0.62f;
+        rs.enableSsgi = true;
+        rs.ssgiIntensity = 1.12f;
+        rs.ssgiRadius = 4.5f;
+        rs.enableDynamicTimeOfDay = true;
+        rs.timeOfDayHours = 19.25f;
+        rs.timeOfDaySpeed = 0.75f;
+
+        const std::filesystem::path tmpCfg = std::filesystem::temp_directory_path() / "vge_gi_test.json";
+        vge::saveGraphicsConfig(tmpCfg, rs);
+        const vge::PbrRenderSettings loaded = vge::loadGraphicsConfig(tmpCfg);
+        std::error_code ec;
+        std::filesystem::remove(tmpCfg, ec);
+
+        if (loaded.skyboxPreset != 2 ||
+            std::abs(loaded.skyboxRotationDeg - 42.5f) > 1e-3f ||
+            std::abs(loaded.skyboxExposure - 1.37f) > 1e-3f ||
+            std::abs(loaded.giStrength - 1.44f) > 1e-3f ||
+            std::abs(loaded.skyVisibilityStrength - 0.78f) > 1e-3f ||
+            std::abs(loaded.multiBounceStrength - 0.62f) > 1e-3f ||
+            !loaded.enableSsgi ||
+            std::abs(loaded.ssgiIntensity - 1.12f) > 1e-3f ||
+            std::abs(loaded.ssgiRadius - 4.5f) > 1e-3f ||
+            !loaded.enableDynamicTimeOfDay ||
+            std::abs(loaded.timeOfDayHours - 19.25f) > 1e-3f ||
+            std::abs(loaded.timeOfDaySpeed - 0.75f) > 1e-3f) {
+            std::println(std::cerr, "FAIL: Skybox/GI graphics config JSON round-trip mismatch");
+            return 1;
+        }
+        std::println("[PASS] Verified 4 HDR skybox presets (5 prefilter mips + SH9) & GI JSON persistence");
     }
 
     return 0;

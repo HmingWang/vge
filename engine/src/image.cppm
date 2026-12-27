@@ -97,6 +97,9 @@ struct ImageConfig {
     vk::ImageAspectFlags aspect = vk::ImageAspectFlagBits::eColor;
     vk::SampleCountFlagBits samples = vk::SampleCountFlagBits::e1;
     std::uint32_t mipLevels = 1;
+    std::uint32_t arrayLayers = 1;
+    vk::ImageViewType viewType = vk::ImageViewType::e2D;
+    vk::ImageCreateFlags flags{};
 };
 
 class Image {
@@ -108,13 +111,15 @@ public:
         , m_format(config.format)
         , m_extent(config.extent)
         , m_aspect(config.aspect)
-        , m_mipLevels(config.mipLevels) {
+        , m_mipLevels(config.mipLevels)
+        , m_arrayLayers(config.arrayLayers) {
         vk::ImageCreateInfo imageInfo{
+            .flags = config.flags,
             .imageType = vk::ImageType::e2D,
             .format = config.format,
             .extent = config.extent,
             .mipLevels = config.mipLevels,
-            .arrayLayers = 1,
+            .arrayLayers = config.arrayLayers,
             .samples = config.samples,
             .tiling = vk::ImageTiling::eOptimal,
             .usage = config.usage,
@@ -125,14 +130,14 @@ public:
 
         vk::ImageViewCreateInfo viewInfo{
             .image = handle(),
-            .viewType = vk::ImageViewType::e2D,
+            .viewType = config.viewType,
             .format = config.format,
             .subresourceRange = vk::ImageSubresourceRange{
                 .aspectMask = config.aspect,
                 .baseMipLevel = 0,
                 .levelCount = config.mipLevels,
                 .baseArrayLayer = 0,
-                .layerCount = 1,
+                .layerCount = config.arrayLayers,
             },
         };
         m_view = vk::raii::ImageView(allocator.context().device(), viewInfo);
@@ -152,7 +157,8 @@ public:
         , m_format(other.m_format)
         , m_extent(other.m_extent)
         , m_aspect(other.m_aspect)
-        , m_mipLevels(other.m_mipLevels) {}
+        , m_mipLevels(other.m_mipLevels)
+        , m_arrayLayers(other.m_arrayLayers) {}
 
     Image& operator=(Image&& other) noexcept {
         if (this != &other) {
@@ -164,6 +170,7 @@ public:
             m_extent = other.m_extent;
             m_aspect = other.m_aspect;
             m_mipLevels = other.m_mipLevels;
+            m_arrayLayers = other.m_arrayLayers;
         }
         return *this;
     }
@@ -184,6 +191,7 @@ public:
     vk::Extent2D extent2D() const noexcept { return {m_extent.width, m_extent.height}; }
     vk::ImageAspectFlags aspect() const noexcept { return m_aspect; }
     std::uint32_t mipLevels() const noexcept { return m_mipLevels; }
+    std::uint32_t arrayLayers() const noexcept { return m_arrayLayers; }
 
     static Image createColorAttachment(
         const Allocator& allocator,
@@ -271,6 +279,93 @@ public:
         return tex;
     }
 
+    static Image createCubemapRGBA16F(
+        const Allocator& allocator,
+        std::uint32_t baseSize,
+        std::span<const std::vector<std::uint16_t>> mipData
+    ) {
+        if (baseSize == 0 || mipData.empty()) {
+            throw std::invalid_argument("Image::createCubemapRGBA16F requires non-zero baseSize and mipData");
+        }
+
+        const std::uint32_t mipLevels = static_cast<std::uint32_t>(mipData.size());
+        vk::DeviceSize totalBytes = 0;
+        for (std::uint32_t mip = 0; mip < mipLevels; ++mip) {
+            const std::uint32_t mipSize = std::max(1u, baseSize >> mip);
+            const std::size_t expectedHalfs = 6ull * mipSize * mipSize * 4ull;
+            if (mipData[mip].size() < expectedHalfs) {
+                throw std::invalid_argument("Image::createCubemapRGBA16F mip buffer is too small");
+            }
+            totalBytes += static_cast<vk::DeviceSize>(expectedHalfs) * sizeof(std::uint16_t);
+        }
+
+        std::vector<std::uint16_t> packed;
+        packed.reserve(totalBytes / sizeof(std::uint16_t));
+        for (std::uint32_t mip = 0; mip < mipLevels; ++mip) {
+            const std::uint32_t mipSize = std::max(1u, baseSize >> mip);
+            const std::size_t count = 6ull * mipSize * mipSize * 4ull;
+            packed.insert(packed.end(), mipData[mip].begin(), mipData[mip].begin() + static_cast<std::ptrdiff_t>(count));
+        }
+
+        Buffer staging = Buffer::createStaging(allocator, packed.data(), totalBytes);
+        Image cube(allocator, ImageConfig{
+            .extent = {baseSize, baseSize, 1},
+            .format = vk::Format::eR16G16B16A16Sfloat,
+            .usage = vk::ImageUsageFlagBits::eTransferDst | vk::ImageUsageFlagBits::eSampled,
+            .aspect = vk::ImageAspectFlagBits::eColor,
+            .mipLevels = mipLevels,
+            .arrayLayers = 6,
+            .viewType = vk::ImageViewType::eCube,
+            .flags = vk::ImageCreateFlagBits::eCubeCompatible,
+        });
+
+        allocator.context().immediateSubmit([&](const vk::raii::CommandBuffer& cmd) {
+            transitionImageLayout(
+                cmd,
+                cube.handle(),
+                vk::ImageLayout::eUndefined,
+                vk::ImageLayout::eTransferDstOptimal,
+                vk::ImageAspectFlagBits::eColor,
+                mipLevels,
+                6
+            );
+
+            std::vector<vk::BufferImageCopy> regions;
+            regions.reserve(mipLevels);
+            vk::DeviceSize offset = 0;
+            for (std::uint32_t mip = 0; mip < mipLevels; ++mip) {
+                const std::uint32_t mipSize = std::max(1u, baseSize >> mip);
+                regions.push_back(vk::BufferImageCopy{
+                    .bufferOffset = offset,
+                    .bufferRowLength = 0,
+                    .bufferImageHeight = 0,
+                    .imageSubresource = vk::ImageSubresourceLayers{
+                        .aspectMask = vk::ImageAspectFlagBits::eColor,
+                        .mipLevel = mip,
+                        .baseArrayLayer = 0,
+                        .layerCount = 6,
+                    },
+                    .imageOffset = {0, 0, 0},
+                    .imageExtent = {mipSize, mipSize, 1},
+                });
+                offset += static_cast<vk::DeviceSize>(6ull * mipSize * mipSize * 4ull) * sizeof(std::uint16_t);
+            }
+            cmd.copyBufferToImage(staging.handle(), cube.handle(), vk::ImageLayout::eTransferDstOptimal, regions);
+
+            transitionImageLayout(
+                cmd,
+                cube.handle(),
+                vk::ImageLayout::eTransferDstOptimal,
+                vk::ImageLayout::eShaderReadOnlyOptimal,
+                vk::ImageAspectFlagBits::eColor,
+                mipLevels,
+                6
+            );
+        });
+
+        return cube;
+    }
+
 private:
     const Allocator* m_allocator = nullptr;
     VmaImageAllocation m_alloc{};
@@ -279,6 +374,7 @@ private:
     vk::Extent3D m_extent{};
     vk::ImageAspectFlags m_aspect = vk::ImageAspectFlagBits::eColor;
     std::uint32_t m_mipLevels = 1;
+    std::uint32_t m_arrayLayers = 1;
 };
 
 struct SamplerConfig {
@@ -341,6 +437,16 @@ public:
             .mipmapMode = vk::SamplerMipmapMode::eNearest,
             .addressMode = vk::SamplerAddressMode::eClampToBorder,
             .borderColor = vk::BorderColor::eFloatOpaqueWhite,
+            .enableAnisotropy = false,
+        });
+    }
+
+    static Sampler createCubemapLinear(const Context& ctx) {
+        return Sampler(ctx, SamplerConfig{
+            .magFilter = vk::Filter::eLinear,
+            .minFilter = vk::Filter::eLinear,
+            .mipmapMode = vk::SamplerMipmapMode::eLinear,
+            .addressMode = vk::SamplerAddressMode::eClampToEdge,
             .enableAnisotropy = false,
         });
     }

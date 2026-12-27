@@ -30,9 +30,14 @@ layout(set = 0, binding = 0) uniform SceneUBO {
     vec4 fogHeightParams;     // x = baseHeight, y = heightFalloff, z = mieScatter, w = godRayWeight
     vec4 params;              // x = pointLightCount, y = enableShadows, z = iblStrength, w = exposure
     PointLight pointLights[8];
+    vec4 skyboxParams;        // x = skyboxRotRad, y = skyboxExposure, z = useCubemap (0/1), w = giStrength
+    vec4 giParams;            // x = ssgiIntensity, y = ssgiRadius, z = skyVisibility, w = multiBounceStrength
+    vec4 shCoeffs[9];         // L2 Spherical Harmonics diffuse irradiance (rgb in .xyz)
 } scene;
 
 layout(set = 0, binding = 1) uniform sampler2D shadowAtlas;
+layout(set = 0, binding = 3) uniform samplerCube skyboxCube;
+layout(set = 0, binding = 4) uniform samplerCube prefilterCube;
 
 layout(set = 1, binding = 0) uniform MaterialUBO {
     vec4 baseColorFactor;
@@ -255,6 +260,25 @@ vec3 sampleProceduralIBL(vec3 dir, float roughness, vec3 sunL) {
     return env;
 }
 
+vec3 rotateY(vec3 v, float rad) {
+    float c = cos(rad);
+    float s = sin(rad);
+    return vec3(v.x * c + v.z * s, v.y, -v.x * s + v.z * c);
+}
+
+vec3 evalSH9(vec3 n) {
+    vec3 res = scene.shCoeffs[0].rgb * 0.282095
+             + scene.shCoeffs[1].rgb * (0.488603 * n.y)
+             + scene.shCoeffs[2].rgb * (0.488603 * n.z)
+             + scene.shCoeffs[3].rgb * (0.488603 * n.x)
+             + scene.shCoeffs[4].rgb * (1.092548 * n.x * n.y)
+             + scene.shCoeffs[5].rgb * (1.092548 * n.y * n.z)
+             + scene.shCoeffs[6].rgb * (0.315392 * (3.0 * n.z * n.z - 1.0))
+             + scene.shCoeffs[7].rgb * (1.092548 * n.x * n.z)
+             + scene.shCoeffs[8].rgb * (0.546274 * (n.x * n.x - n.y * n.y));
+    return max(res, vec3(0.0));
+}
+
 void main() {
     vec4 albedoSample = texture(albedoTex, inUV);
     float alpha = albedoSample.a * mat.baseColorFactor.a;
@@ -316,25 +340,41 @@ void main() {
         }
     }
 
-    // 3. Analytical UE5 Karis Split-Sum IBL + Warm Courtyard Bounce GI + Clearcoat IBL
+    // 3. Analytical UE5 Karis Split-Sum IBL + L2 SH9 Diffuse GI + Prefiltered Cubemap + Multi-Bounce GI
     float ndv = clamp(dot(N, V), 0.0, 1.0);
     vec3 R = reflect(-V, N);
-    vec3 envDiffuse = sampleProceduralIBL(N, 0.94, sunL);
-    vec3 envSpec    = sampleProceduralIBL(R, roughness, sunL);
-    vec3 splitSumF  = envBRDFApprox(F0, roughness, ndv);
+    vec3 rotN = rotateY(N, -scene.skyboxParams.x);
+    vec3 rotR = rotateY(R, -scene.skyboxParams.x);
 
-    // Subtle warm sunlit ground bounce GI on shadowed undersides & armor crevices
+    vec3 envDiffuse;
+    vec3 envSpec;
+    if (scene.skyboxParams.z > 0.5) {
+        envDiffuse = evalSH9(rotN) * max(0.05, scene.skyboxParams.y);
+        envSpec    = textureLod(prefilterCube, rotR, roughness * 4.0).rgb * max(0.05, scene.skyboxParams.y);
+    } else {
+        envDiffuse = sampleProceduralIBL(N, 0.94, sunL);
+        envSpec    = sampleProceduralIBL(R, roughness, sunL);
+    }
+    vec3 splitSumF = envBRDFApprox(F0, roughness, ndv);
+
+    // Shadow-aware sky visibility + multi-bounce warm courtyard / terrain GI
+    float skyVis = mix(1.0, clamp(N.y * 0.45 + 0.55, 0.18, 1.0), clamp(scene.giParams.z, 0.0, 1.0));
     float bounceMask = clamp(-N.y * 0.5 + 0.5, 0.0, 1.0);
-    vec3 bounceGI = mix(scene.fogColorDensity.rgb, scene.sunColorIntensity.rgb * 0.55, 0.45) * bounceMask * 0.32;
+    float backFill   = clamp(dot(N, -sunL) * 0.5 + 0.5, 0.0, 1.0);
+    vec3 bounceCol   = mix(scene.fogColorDensity.rgb, scene.sunColorIntensity.rgb * 0.52, 0.42);
+    vec3 bounceGI    = bounceCol * (bounceMask * 0.42 + backFill * 0.18) * max(0.0, scene.giParams.w);
 
     vec3 F = fresnelSchlickRoughness(ndv, F0, roughness);
     vec3 kD = (vec3(1.0) - F) * (1.0 - metallic);
-    float iblMul = scene.cameraPos.w * mat.aoStrength * max(0.0, scene.params.z);
-    vec3 ambient = (kD * albedo * (envDiffuse + bounceGI) + splitSumF * envSpec) * iblMul;
+    float iblMul = scene.cameraPos.w * mat.aoStrength * max(0.0, scene.params.z) * max(0.0, scene.skyboxParams.w);
+    vec3 ambient = (kD * albedo * (envDiffuse * skyVis + bounceGI) + splitSumF * envSpec) * iblMul;
 
     if (mat.clearcoatFactor > 1e-4) {
-        vec3 ccEnv = sampleProceduralIBL(R, clamp(mat.clearcoatRoughness, 0.04, 1.0), sunL);
-        vec3 ccF = envBRDFApprox(vec3(0.04), clamp(mat.clearcoatRoughness, 0.04, 1.0), ndv);
+        float ccRough = clamp(mat.clearcoatRoughness, 0.04, 1.0);
+        vec3 ccEnv = (scene.skyboxParams.z > 0.5)
+            ? textureLod(prefilterCube, rotR, ccRough * 4.0).rgb * max(0.05, scene.skyboxParams.y)
+            : sampleProceduralIBL(R, ccRough, sunL);
+        vec3 ccF = envBRDFApprox(vec3(0.04), ccRough, ndv);
         ambient += ccEnv * ccF * mat.clearcoatFactor * iblMul * 1.1;
     }
 

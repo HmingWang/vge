@@ -27,7 +27,7 @@ public:
     WuxiaEngineApp(std::filesystem::path shaderDir, std::filesystem::path assetDir)
         : vge::Application(vge::AppConfig{
             .window = {
-                .title = "VGE 2.0 Engine | UE5-Class Vulkan 1.3 (CSM + Sky + SSAO + Bloom + AgX + FXAA) | Wuxia Action Studio",
+                .title = "VGE 2.2 Engine | Vulkan 1.3 (HDR Skybox + SH9/IBL + SSGI + CSM + AgX) | Wuxia Action Studio",
                 .width = 1600,
                 .height = 960,
             },
@@ -222,6 +222,7 @@ protected:
         }
 
         m_vfx.update(worldDt);
+        updateDynamicTimeOfDay(rawDt);
         updateAmbientTempleEmbers(worldDt);
         updateImpactLight(rawDt);
         updateTriggerZones(rawDt);
@@ -1003,6 +1004,9 @@ private:
         } else if (ext == ".m2" || ext == ".gltf" || ext == ".glb") {
             m_charPathInput = path.string();
             scheduleAsyncCharacterLoad(path);
+        } else if (ext == ".hdr") {
+            m_hdriPathInput = path.string();
+            loadHdriSkybox(path);
         } else if (ext == ".blp" || ext == ".png" || ext == ".jpg" || ext == ".jpeg") {
             m_skinPathInput = path.string();
             applySkinTextureFromPath(path);
@@ -1010,6 +1014,51 @@ private:
             m_bgmPath = path;
             (void)m_audio.playBgm(m_bgmPath, m_bgmVolume, true);
             m_statusMsg = std::format("Playing BGM '{}'", path.filename().string());
+        }
+    }
+
+    void loadHdriSkybox(const std::filesystem::path& path) {
+        try {
+            m_pbrRenderer->loadHdriSkybox(path);
+            m_statusMsg = std::format("Loaded HDRI skybox '{}'", path.filename().string());
+        } catch (const std::exception& e) {
+            m_statusMsg = std::format("HDRI error: {}", e.what());
+        }
+    }
+
+    void updateDynamicTimeOfDay(float dt) {
+        auto& s = m_pbrRenderer->settings();
+        if (!s.enableDynamicTimeOfDay) return;
+        s.timeOfDayHours = std::fmod(s.timeOfDayHours + dt * s.timeOfDaySpeed, 24.0f);
+        if (s.timeOfDayHours < 0.0f) s.timeOfDayHours += 24.0f;
+
+        const float h = s.timeOfDayHours;
+        const float dayPhase = (h - 6.0f) / 12.0f; // 0=dawn(6h), 0.5=noon(12h), 1=dusk(18h)
+        const float sunArc = std::sin(std::clamp(dayPhase, 0.0f, 1.0f) * vge::kPi);
+        const bool isNight = (h < 5.5f || h > 18.8f);
+
+        if (!isNight) {
+            s.sunAzimuthDeg = -75.0f + dayPhase * 150.0f;
+            s.sunElevationDeg = 8.0f + sunArc * 56.0f;
+            s.sunIntensity = 2.6f + sunArc * 3.4f;
+            const float warm = 1.0f - sunArc;
+            s.sunColor = vge::lerp({1.0f, 0.94f, 0.84f}, {1.0f, 0.64f, 0.34f}, warm);
+            s.skyZenithColor = vge::lerp({0.10f, 0.28f, 0.62f}, {0.07f, 0.11f, 0.26f}, warm);
+            s.skyHorizonColor = vge::lerp({0.70f, 0.78f, 0.88f}, {0.86f, 0.46f, 0.26f}, warm);
+            s.fogColor = vge::lerp({0.58f, 0.64f, 0.72f}, {0.46f, 0.32f, 0.26f}, warm);
+            s.skyboxExposure = 0.68f + sunArc * 0.55f;
+        } else {
+            // Smooth moonlight cycle across the night sky
+            const float nh = (h >= 18.8f) ? (h - 18.8f) : (h + 5.2f);
+            const float nightArc = std::sin(std::clamp(nh / 10.7f, 0.0f, 1.0f) * vge::kPi);
+            s.sunAzimuthDeg = 20.0f + (nh / 10.7f - 0.5f) * 90.0f;
+            s.sunElevationDeg = 16.0f + nightArc * 34.0f;
+            s.sunIntensity = 1.3f + nightArc * 0.9f;
+            s.sunColor = {0.58f, 0.70f, 0.96f};
+            s.skyZenithColor = {0.02f, 0.03f, 0.08f};
+            s.skyHorizonColor = {0.09f, 0.12f, 0.22f};
+            s.fogColor = {0.07f, 0.09f, 0.15f};
+            s.skyboxExposure = 0.32f + nightArc * 0.14f;
         }
     }
 
@@ -1638,8 +1687,42 @@ private:
                     static const std::vector<std::string> kMoods{"Black Wind Dusk (黄昏)", "Golden Dawn (破晓)", "Blood Moon (血月)", "Jade Mist (青岚)"};
                     if (ui::combo("Mood Preset", &m_activeMoodPreset, kMoods)) s.applyMoodPreset(m_activeMoodPreset);
 
-                    if (ui::collapsingHeader("Sun, Sky Dome & Clouds")) {
-                        ui::checkbox("Physical Sky Dome + Clouds", &s.enableSkyDome);
+                    if (ui::collapsingHeader("Skybox & Global Illumination (GI)", true)) {
+                        static const std::vector<std::string> kSkyboxes{
+                            "Black Wind Dusk (晚霞群峰)",
+                            "Golden Dawn (云海破晓)",
+                            "Blood Moon Night (血月星空)",
+                            "Jade Mountain Mist (水墨青岚)",
+                            "Custom HDRI",
+                        };
+                        ui::combo("Skybox Preset", &s.skyboxPreset, kSkyboxes);
+                        ui::textMuted(std::format("Active: {}", m_pbrRenderer->activeSkyboxName()));
+                        ui::checkbox("HDR Cubemap Skybox", &s.enableSkyboxCubemap);
+                        ui::sameLine();
+                        ui::checkbox("Sky Dome", &s.enableSkyDome);
+                        ui::sliderFloat("Skybox Rotation", &s.skyboxRotationDeg, -180.0f, 180.0f);
+                        ui::sliderFloat("Skybox Exposure", &s.skyboxExposure, 0.2f, 3.0f);
+                        ui::inputText("HDRI Path", m_hdriPathInput);
+                        if (ui::button("Load HDRI")) loadHdriSkybox(m_hdriPathInput);
+                        ui::sameLine();
+                        if (ui::button("Rebake Skybox & SH GI")) {
+                            m_pbrRenderer->rebuildEnvironmentMap();
+                            m_statusMsg = "Rebaked HDR cubemap + L2 SH9 GI";
+                        }
+
+                        ui::separator();
+                        ui::sliderFloat("Global Illum (GI)", &s.giStrength, 0.0f, 2.5f);
+                        ui::sliderFloat("IBL Specular", &s.iblStrength, 0.0f, 2.5f);
+                        ui::sliderFloat("Sky Visibility", &s.skyVisibilityStrength, 0.0f, 1.0f);
+                        ui::sliderFloat("Multi-Bounce GI", &s.multiBounceStrength, 0.0f, 1.5f);
+                        ui::checkbox("Real-Time SSGI (Bounce)", &s.enableSsgi);
+                        ui::sliderFloat("SSGI Intensity", &s.ssgiIntensity, 0.0f, 2.5f);
+                        ui::sliderFloat("SSGI Radius", &s.ssgiRadius, 0.6f, 8.0f);
+
+                        ui::separator();
+                        ui::checkbox("Dynamic Day-Night Cycle", &s.enableDynamicTimeOfDay);
+                        ui::sliderFloat("Time of Day (h)", &s.timeOfDayHours, 0.0f, 24.0f);
+                        ui::sliderFloat("Cycle Speed", &s.timeOfDaySpeed, 0.05f, 2.0f);
                         ui::sliderFloat("Sun Azimuth", &s.sunAzimuthDeg, -180.0f, 180.0f);
                         ui::sliderFloat("Sun Elevation", &s.sunElevationDeg, 6.0f, 88.0f);
                         ui::sliderFloat("Sun Intensity", &s.sunIntensity, 0.5f, 12.0f);
@@ -1647,7 +1730,6 @@ private:
                         ui::colorEdit3("Zenith Color", &s.skyZenithColor.x);
                         ui::colorEdit3("Horizon Color", &s.skyHorizonColor.x);
                         ui::sliderFloat("Cloud Coverage", &s.cloudCoverage, 0.0f, 1.0f);
-                        ui::sliderFloat("IBL Strength", &s.iblStrength, 0.0f, 2.5f);
                     }
                     if (ui::collapsingHeader("CSM Shadows & SSAO", false)) {
                         ui::checkbox("3-Cascade 4K Shadow Atlas", &s.enableShadows);
@@ -1910,6 +1992,7 @@ private:
     vge::Vec3 m_weaponTipLocal{0.0f, 1.45f, 0.0f};
     std::vector<std::string> m_boneNames;
     std::string m_weaponPathInput;
+    std::string m_hdriPathInput;
 
     vge::Entity m_impactLightEntity = vge::kNullEntity;
     float m_impactLightTimer = 0.0f, m_impactLightMaxDur = 0.14f, m_impactLightPeak = 20.0f;

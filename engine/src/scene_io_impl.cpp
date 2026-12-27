@@ -40,6 +40,19 @@ json renderSettingsToJson(const PbrRenderSettings& s) {
         {"ambientStrength", s.ambientStrength},
         {"iblStrength", s.iblStrength},
         {"enableSkyDome", s.enableSkyDome},
+        {"skyboxPreset", s.skyboxPreset},
+        {"enableSkyboxCubemap", s.enableSkyboxCubemap},
+        {"skyboxRotationDeg", s.skyboxRotationDeg},
+        {"skyboxExposure", s.skyboxExposure},
+        {"giStrength", s.giStrength},
+        {"skyVisibilityStrength", s.skyVisibilityStrength},
+        {"multiBounceStrength", s.multiBounceStrength},
+        {"enableSsgi", s.enableSsgi},
+        {"ssgiIntensity", s.ssgiIntensity},
+        {"ssgiRadius", s.ssgiRadius},
+        {"enableDynamicTimeOfDay", s.enableDynamicTimeOfDay},
+        {"timeOfDayHours", s.timeOfDayHours},
+        {"timeOfDaySpeed", s.timeOfDaySpeed},
         {"enableFog", s.enableFog},
         {"fogColor", toJson(s.fogColor)},
         {"fogDensity", s.fogDensity},
@@ -88,6 +101,19 @@ void renderSettingsFromJson(const json& rs, PbrRenderSettings& s) {
     s.ambientStrength = rs.value("ambientStrength", s.ambientStrength);
     s.iblStrength = rs.value("iblStrength", s.iblStrength);
     s.enableSkyDome = rs.value("enableSkyDome", s.enableSkyDome);
+    s.skyboxPreset = rs.value("skyboxPreset", s.skyboxPreset);
+    s.enableSkyboxCubemap = rs.value("enableSkyboxCubemap", s.enableSkyboxCubemap);
+    s.skyboxRotationDeg = rs.value("skyboxRotationDeg", s.skyboxRotationDeg);
+    s.skyboxExposure = rs.value("skyboxExposure", s.skyboxExposure);
+    s.giStrength = rs.value("giStrength", s.giStrength);
+    s.skyVisibilityStrength = rs.value("skyVisibilityStrength", s.skyVisibilityStrength);
+    s.multiBounceStrength = rs.value("multiBounceStrength", s.multiBounceStrength);
+    s.enableSsgi = rs.value("enableSsgi", s.enableSsgi);
+    s.ssgiIntensity = rs.value("ssgiIntensity", s.ssgiIntensity);
+    s.ssgiRadius = rs.value("ssgiRadius", s.ssgiRadius);
+    s.enableDynamicTimeOfDay = rs.value("enableDynamicTimeOfDay", s.enableDynamicTimeOfDay);
+    s.timeOfDayHours = rs.value("timeOfDayHours", s.timeOfDayHours);
+    s.timeOfDaySpeed = rs.value("timeOfDaySpeed", s.timeOfDaySpeed);
     s.enableFog = rs.value("enableFog", s.enableFog);
     if (rs.contains("fogColor")) s.fogColor = vec3FromJson(rs["fogColor"], s.fogColor);
     s.fogDensity = rs.value("fogDensity", s.fogDensity);

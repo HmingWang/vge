@@ -6,6 +6,7 @@ export import :context;
 export import :allocator;
 export import :buffer;
 export import :image;
+export import :environment;
 export import :swapchain;
 export import :descriptor;
 export import :pipeline;

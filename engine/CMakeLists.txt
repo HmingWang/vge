@@ -4,6 +4,7 @@ add_library(vge STATIC
     src/jolt_physics_impl.cpp
     src/scene_io_impl.cpp
     src/gizmo_impl.cpp
+    src/environment_impl.cpp
 )
 
 target_sources(vge
@@ -18,6 +19,7 @@ target_sources(vge
             src/allocator.cppm
             src/buffer.cppm
             src/image.cppm
+            src/environment.cppm
             src/swapchain.cppm
             src/descriptor.cppm
             src/pipeline.cppm
