@@ -35,6 +35,7 @@ enum class Key : int {
     Z      = GLFW_KEY_Z,
     H      = GLFW_KEY_H,
     B      = GLFW_KEY_B,
+    M      = GLFW_KEY_M,
     Tab    = GLFW_KEY_TAB,
     Key1   = GLFW_KEY_1,
     Key2   = GLFW_KEY_2,
@@ -163,6 +164,20 @@ public:
         int w = 0, h = 0;
         glfwGetFramebufferSize(m_window, &w, &h);
         return {static_cast<std::uint32_t>(w), static_cast<std::uint32_t>(h)};
+    }
+
+    std::pair<float, float> contentScale() const noexcept {
+        float sx = 1.0f, sy = 1.0f;
+        glfwGetWindowContentScale(m_window, &sx, &sy);
+        if (sx <= 0.0f) sx = 1.0f;
+        if (sy <= 0.0f) sy = 1.0f;
+        return {std::clamp(sx, 1.0f, 3.0f), std::clamp(sy, 1.0f, 3.0f)};
+    }
+
+    std::pair<float, float> logicalSize() const noexcept {
+        int w = 0, h = 0;
+        glfwGetWindowSize(m_window, &w, &h);
+        return {static_cast<float>(std::max(1, w)), static_cast<float>(std::max(1, h))};
     }
 
     bool consumeResizedFlag() noexcept {

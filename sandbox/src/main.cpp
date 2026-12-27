@@ -22,12 +22,24 @@ enum class EquippedWeaponKind : int {
     CustomFile    = 3,
 };
 
+enum class ConsoleLogLevel : int {
+    Info  = 0,
+    Warn  = 1,
+    Error = 2,
+};
+
+struct ConsoleLogEntry {
+    std::string timestamp;
+    ConsoleLogLevel level = ConsoleLogLevel::Info;
+    std::string message;
+};
+
 class WuxiaEngineApp final : public vge::Application {
 public:
     WuxiaEngineApp(std::filesystem::path shaderDir, std::filesystem::path assetDir)
         : vge::Application(vge::AppConfig{
             .window = {
-                .title = "VGE 2.2 Engine | Vulkan 1.3 (HDR Skybox + SH9/IBL + SSGI + CSM + AgX) | Wuxia Action Studio",
+                .title = "VGE 2.4 引擎 | 无缝大世界 · 坐骑飞行 · 拟真水体 · 室内建筑 · HDR全局光影",
                 .width = 1600,
                 .height = 960,
             },
@@ -95,6 +107,27 @@ protected:
         m_bgmPath        = audioDir / "bgm_stormwind.wav";
         (void)m_audio.playBgm(m_bgmPath, m_bgmVolume, true);
 
+        // Register & scan asset roots for the Resource Manager
+        m_resources.addRoot("项目资源", m_assetDir);
+        if (const char* homeEnv = std::getenv("HOME"); homeEnv && *homeEnv) {
+            const std::filesystem::path wowExportDir = std::filesystem::path(homeEnv) / "wow.export";
+            std::error_code ec;
+            if (std::filesystem::exists(wowExportDir, ec) && !ec) {
+                m_resources.addRoot("魔兽导出", wowExportDir);
+            }
+        }
+        m_resources.scanAllRoots();
+        for (const auto& ap : std::array<const std::filesystem::path*, 16>{
+                 &m_sfxFootstep, &m_sfxJump, &m_sfxLand, &m_sfxChime,
+                 &m_sfxWhooshLight, &m_sfxWhooshHeavy, &m_sfxHitLight, &m_sfxHitHeavy,
+                 &m_sfxParry, &m_sfxDodge, &m_sfxImmobilize, &m_sfxRockSolid,
+                 &m_sfxCloudStep, &m_sfxGourdHeal, &m_sfxPerfDodge, &m_bgmPath}) {
+            std::error_code ec;
+            if (!ap->empty() && std::filesystem::exists(*ap, ec) && !ec) {
+                m_resources.markLoaded(*ap);
+            }
+        }
+
         // Dynamic combat impact flash point light
         m_impactLightEntity = m_scene.createEntity("CombatImpactLight");
         m_scene.addLight(m_impactLightEntity, {
@@ -110,8 +143,8 @@ protected:
             for (const auto& p : paths) handleDroppedFile(p);
         });
 
-        // Boot straight into 黑风山 · 观音禅院 (Black Wind Mountain Temple)!
-        loadBlackWindTemple();
+        // Boot straight into VGE 2.3 Seamless Open World (Castle + Cave + Dungeon + Swimming Lake + Mounts!)
+        loadSeamlessOpenWorld();
 
         // Boot with high-detail sculpted AAA Destined One (天命人) wielding Ruyi Golden-Banded Staff!
         m_charPathInput = (m_assetDir / "wow_demo" / "HeroKnight.m2").string();
@@ -119,15 +152,16 @@ protected:
         loadDestinedOneHero();
         equipWeapon(EquippedWeaponKind::RuyiStaff);
 
-        // Spawn destructible-looking Jolt Physics crates near the courtyard stairs
-        spawnDynamicProp("crate", {-4.2f, 0.6f, 4.8f}, {});
-        spawnDynamicProp("crate", {-4.2f, 1.5f, 4.8f}, {});
-        spawnDynamicProp("sphere", {4.4f, 1.6f, 5.2f}, {});
+        // Spawn destructible-looking Jolt Physics crates near the Starting Highlands Plaza
+        spawnDynamicProp("crate", {-4.2f, 4.8f, 4.8f}, {});
+        spawnDynamicProp("crate", {-4.2f, 5.7f, 4.8f}, {});
+        spawnDynamicProp("sphere", {4.4f, 5.6f, 5.2f}, {});
 
-        // Spawn 2-Phase Boss ("Black Wind Sovereign") + 2 Temple Guards!
-        spawnBossEncounter();
+        // Spawn Open-World Bosses (Castle Courtyard + Crypt Vault!)
+        spawnOpenWorldBosses();
 
-        std::println("[VGE 2.0] Ready! [J]=5-Combo | [K]=Focus Heavy | [L]=Perfect Dodge | [C]=Parry | [Z]=Stance | [1-4]=Spells | [H]=Shrine | [F1]=UE5 Studio");
+        std::println("[VGE 2.3] Ready! [M]=War Steed | [V]=Sky Dragon | [Space/Ctrl]=Fly/Dive | [J/K/L/C]=Combat | [1-4]=Spells | [F1]=Studio");
+        pushLog("VGE 2.4 引擎就绪：五区 UE5/Unity 布局已启动（按 F1 切换纯净游玩）", ConsoleLogLevel::Info);
     }
 
     void onUpdate(float rawDt) override {
@@ -138,15 +172,35 @@ protected:
         m_jobs.pumpMainThread(4);
         m_audio.update();
 
+        m_hotReloadCheckTimer += rawDt;
+        if (m_hotReloadCheckTimer >= 2.0f) {
+            m_hotReloadCheckTimer = 0.0f;
+            const auto modIds = m_resources.detectModifiedAssets();
+            if (!modIds.empty()) {
+                pushLog(std::format("检测到 {} 个已加载资源在磁盘有更新（可在「内容浏览器」热重载）", modIds.size()),
+                        ConsoleLogLevel::Warn);
+            }
+        }
+
         const bool kbBlocked = m_imgui->wantCaptureKeyboard();
         if (!kbBlocked && window().isKeyDown(vge::Key::Escape)) {
             window().requestClose();
         }
 
-        // F1 toggles Pure Game HUD vs Unreal Configuration Studio
+        // F1 toggles Pure Game HUD vs UE5/Unity Editor Layout
         const bool f1Down = window().isKeyDown(vge::Key::F1);
-        if (f1Down && !m_prevF1Down) m_showEditorPanels = !m_showEditorPanels;
+        if (f1Down && !m_prevF1Down) {
+            m_showEditorPanels = !m_showEditorPanels;
+            if (!m_showEditorPanels) m_editorPaused = false;
+        }
         m_prevF1Down = f1Down;
+
+        // F focuses camera on currently selected entity while in Editor mode
+        const bool fDown = !kbBlocked && m_showEditorPanels && window().isKeyDown(vge::Key::F);
+        if (fDown && !m_prevFDown && m_scene.isValid(m_selectedEntity)) {
+            focusSelectedEntity();
+        }
+        m_prevFDown = fDown;
 
         // F2 switches camera mode
         const bool f2Down = !kbBlocked && window().isKeyDown(vge::Key::F2);
@@ -165,11 +219,11 @@ protected:
         if (tabDown && !m_prevTabDown) {
             if (m_combat.toggleOrCycleLockOn(m_player.position)) {
                 if (const auto* le = m_combat.lockedEnemy()) {
-                    m_statusMsg = std::format("Locked onto {}", le->name);
+                    m_statusMsg = std::format("已锁定：{}", le->name);
                     m_audio.playSfx2D(m_sfxChime, 0.35f, 1.45f);
                 }
             } else {
-                m_statusMsg = "Lock-On released";
+                m_statusMsg = "已解除锁定";
             }
         }
         m_prevTabDown = tabDown;
@@ -196,6 +250,40 @@ protected:
         if (gDown && !m_prevGDown) dropPlayerUnderCamera();
         m_prevGDown = gDown;
 
+        // M toggles Ground Mount (War Steed / 墨麒麟战马)
+        const bool mDown = !kbBlocked && window().isKeyDown(vge::Key::M);
+        if (mDown && !m_prevMDown) {
+            const bool inWater = vge::findWaterSurfaceAt(m_waterVolumes, m_player.position).has_value()
+                              && m_player.position.y < (*vge::findWaterSurfaceAt(m_waterVolumes, m_player.position) - 0.8f);
+            if (m_traversal.toggleGroundMount(inWater)) {
+                syncMountVisual();
+                m_statusMsg = (m_traversal.mode == vge::TraversalMode::GroundMount)
+                    ? "已召唤墨麒麟战马！[Shift] 疾驰 | [空格] 高跳"
+                    : "已收起战马";
+                m_audio.playSfx2D(m_sfxChime, 0.45f, 1.15f);
+            } else {
+                m_statusMsg = "游泳状态下无法召唤战马！";
+            }
+        }
+        m_prevMDown = mDown;
+
+        // V toggles Flying Mount (Celestial Sky Dragon / 苍穹应龙)
+        const bool vDown = !kbBlocked && window().isKeyDown(vge::Key::V);
+        if (vDown && !m_prevVDown) {
+            const bool tightInterior = (m_traversal.activeInteriorKind == vge::InteriorKind::Cave ||
+                                        m_traversal.activeInteriorKind == vge::InteriorKind::Dungeon);
+            if (m_traversal.toggleFlyingMount(tightInterior)) {
+                syncMountVisual();
+                m_statusMsg = (m_traversal.mode == vge::TraversalMode::FlyingMount)
+                    ? "已召唤苍穹应龙！[空格] 升空 | [Ctrl/X] 俯冲 | [Shift] 加速"
+                    : "已收起应龙";
+                m_audio.playSfx2D(m_sfxChime, 0.50f, 1.38f);
+            } else {
+                m_statusMsg = "洞穴、地宫或深水中无法召唤飞行坐骑！";
+            }
+        }
+        m_prevVDown = vDown;
+
         // [1-6] Wuxia Spell & Utility Bar hotkeys
         if (!kbBlocked) {
             checkHotkey(window().isKeyDown(vge::Key::Key1), m_prevKey[0], 1);
@@ -206,33 +294,55 @@ protected:
             checkHotkey(window().isKeyDown(vge::Key::Key6), m_prevKey[5], 6);
         }
 
+        // Pause / Single-Frame Step handling (PIE simulation control)
+        const bool runSim = (!m_editorPaused) || m_stepOneFrame;
+        const float simDt = m_stepOneFrame ? (1.0f / 60.0f) : rawDt;
+        m_stepOneFrame = false;
+
+        if (!runSim) {
+            // While paused, still allow camera inspection in Free-Fly / Studio Orbit
+            if (m_cameraMode == CameraMode::FreeFlyWorld) {
+                updateFreeFlyMode(rawDt);
+            } else if (m_cameraMode == CameraMode::StudioOrbit) {
+                updateOrbitStudioMode(rawDt);
+            }
+            const vge::CameraData cam = computeCameraData(0.0f);
+            const vge::Vec3 fwd = vge::normalize(
+                (m_cameraMode == CameraMode::FreeFlyWorld)
+                    ? freeFlyForward()
+                    : (m_player.position + vge::Vec3{0, 1.45f, 0} - cam.position)
+            );
+            m_audio.updateListener(cam.position, fwd);
+            return;
+        }
+
         // Apply bullet-time slow motion (Perfect Dodge / See-Through!) to world simulation
         const float timeScale = m_combat.worldTimeScale();
-        const float worldDt = rawDt * timeScale;
+        const float worldDt = simDt * timeScale;
 
         m_physics.step(worldDt);
         m_scene.syncRigidBodiesFromPhysics(m_physics);
 
         if (m_cameraMode == CameraMode::WowPlayCharacter) {
-            updatePlayMode(rawDt, worldDt);
+            updatePlayMode(simDt, worldDt);
         } else if (m_cameraMode == CameraMode::FreeFlyWorld) {
-            updateFreeFlyMode(rawDt);
+            updateFreeFlyMode(simDt);
         } else {
-            updateOrbitStudioMode(rawDt);
+            updateOrbitStudioMode(simDt);
         }
 
         m_vfx.update(worldDt);
-        updateDynamicTimeOfDay(rawDt);
+        updateDynamicTimeOfDay(simDt);
         updateAmbientTempleEmbers(worldDt);
-        updateImpactLight(rawDt);
-        updateTriggerZones(rawDt);
+        updateImpactLight(simDt);
+        updateTriggerZones(simDt);
 
         m_scene.update(worldDt, m_assets.get());
 
         // Feed dynamic chromatic aberration pulse from combat into post-process renderer
         m_pbrRenderer->settings().dynamicChromaticBoost = m_combat.cameraJuice.chromaticPulse;
 
-        const vge::CameraData cam = computeCameraData(rawDt);
+        const vge::CameraData cam = computeCameraData(simDt);
         const vge::Vec3 fwd = vge::normalize(
             (m_cameraMode == CameraMode::FreeFlyWorld)
                 ? freeFlyForward()
@@ -246,8 +356,24 @@ protected:
 
         const vge::CameraData cam = computeCameraData(0.0f);
         m_lastCameraEye = cam.position;
-        const float vpW = static_cast<float>(frame.extent.width);
-        const float vpH = static_cast<float>(frame.extent.height);
+        auto [vpW, vpH] = vge::ui::displaySize();
+        if (vpW <= 1.0f || vpH <= 1.0f) {
+            auto [lw, lh] = window().logicalSize();
+            vpW = lw;
+            vpH = lh;
+        }
+
+        const vge::EditorLayoutRects layout = vge::computeEditorLayout({
+            .displayWidth = vpW,
+            .displayHeight = vpH,
+            .editorActive = m_showEditorPanels,
+            .showHierarchy = m_showHierarchy,
+            .showInspector = m_showInspector,
+            .showBottomDrawer = m_showBottomDrawer,
+            .hierarchyWidth = m_hierarchyWidth,
+            .inspectorWidth = m_inspectorWidth,
+            .bottomHeight = m_bottomDrawerHeight,
+        });
 
         // 3D Transform Gizmo when Editor Studio is open & entity selected
         m_gizmoInteracting = false;
@@ -276,7 +402,7 @@ protected:
             : 0.0f;
 
         const vge::WowHudState hudState{
-            .characterName = m_scene.isValid(m_activeCharRoot) ? m_scene.tag(m_activeCharRoot).name : "Destined One",
+            .characterName = m_scene.isValid(m_activeCharRoot) ? m_scene.tag(m_activeCharRoot).name : "天命人",
             .currentZone = m_currentZoneName,
             .discoveryBanner = m_discoveryBanner,
             .discoveryAlpha = m_discoveryBannerAlpha,
@@ -303,6 +429,7 @@ protected:
             .calloutAlpha = calloutAlpha,
             .grounded = m_player.grounded,
             .editorPanelsVisible = m_showEditorPanels,
+            .viewportRect = layout.viewport,
             .asyncLoadingLabel = m_jobs.activeTaskLabel(),
             .yawDeg = m_player.yawDeg,
             .playerPos = m_player.position,
@@ -313,12 +440,22 @@ protected:
             .perfectParryReady = m_combat.player.isPerfectParryActive(),
             .iFrameActive = m_combat.player.isInvincible(),
             .hitFlashActive = m_combat.player.hitFlashTimer > 0.0f,
+            .traversalLabel = vge::traversalModeName(m_traversal.mode),
+            .speedMps = m_traversal.currentSpeedMps,
+            .oxygenRatio = m_traversal.oxygen / std::max(1.0f, m_traversal.maxOxygen),
+            .showOxygenBar = (m_traversal.mode == vge::TraversalMode::Swimming || m_traversal.oxygen < 99.5f),
+            .interiorLabel = m_traversal.activeInteriorName.empty()
+                ? std::string{}
+                : vge::interiorKindName(m_traversal.activeInteriorKind),
+            .chunkX = m_openWorld.currentChunkCoords().first,
+            .chunkZ = m_openWorld.currentChunkCoords().second,
+            .activeChunks = m_isOpenWorldActive ? static_cast<int>(m_openWorld.activeChunkCount()) : 0,
         };
         const int clickedAction = vge::drawWowGameplayHud(hudState, vpW, vpH);
         if (clickedAction > 0) executeActionBarSlot(clickedAction);
 
         if (m_showEditorPanels) {
-            drawUe5StudioUI();
+            drawUe5StudioUI(layout);
         }
 
         // Dynamic CSM shadow atlas follows player or free-fly camera
@@ -451,7 +588,7 @@ private:
         refreshBoneNameList();
         if (m_equippedWeaponKind != EquippedWeaponKind::None) equipWeapon(m_equippedWeaponKind, m_weaponPathInput);
         syncPlayerEntityTransform();
-        m_statusMsg = "Loaded AAA Destined One [天命人] (26 bones, 18 choreographed clips, spring cape & plumes)";
+        m_statusMsg = "已载入天命人（26骨骼、18组动作、物理披风与翎羽）";
     }
 
     vge::Entity attachWeaponAssetToCharacter(vge::Entity charRoot, const vge::WuxiaWeaponAsset& wAsset, float scale = 1.0f) {
@@ -537,8 +674,9 @@ private:
             }
             m_weaponHiltLocal = wAsset.hiltLocalPos;
             m_weaponTipLocal  = wAsset.tipLocalPos;
-            m_statusMsg = std::format("Equipped '{}' on bone #{}", wAsset.name, boneIdx);
+            m_statusMsg = std::format("已装备「{}」（骨骼 #{}）", wAsset.name, boneIdx);
         } else if (kind == EquippedWeaponKind::CustomFile && !customPath.empty() && std::filesystem::exists(customPath)) {
+            m_resources.markLoading(customPath);
             try {
                 const auto gltf = m_assets->loadGltf(customPath);
                 m_weaponRoot = m_scene.spawnGltf(gltf, {0, 0, 0}, 1.0f);
@@ -552,9 +690,11 @@ private:
                 });
                 m_weaponHiltLocal = {0.0f, 0.0f, 0.0f};
                 m_weaponTipLocal  = {0.0f, 1.45f, 0.0f};
-                m_statusMsg = std::format("Equipped custom weapon '{}'", customPath.filename().string());
+                m_resources.markLoaded(customPath);
+                m_statusMsg = std::format("已装备自定义武器「{}」", customPath.filename().string());
             } catch (const std::exception& e) {
-                m_statusMsg = std::format("Weapon load error: {}", e.what());
+                m_resources.markFailed(customPath, e.what());
+                m_statusMsg = std::format("武器加载失败：{}", e.what());
             }
         }
     }
@@ -625,6 +765,21 @@ private:
         m_vfx.enemyTrails.clear();
     }
 
+    std::optional<float> sampleGroundHeightAt(float x, float z, float probeTopY) const {
+        const auto ray = m_physics.raycast({x, probeTopY, z}, {0.0f, -1.0f, 0.0f}, 80.0f, true);
+        if (ray.hit && std::abs(ray.normal.y) > 0.35f) {
+            return ray.point.y;
+        }
+        if (m_collision.triangleCount() > 0) {
+            const auto g = m_collision.sampleGroundHeight(x, z, probeTopY, 80.0f);
+            if (g.hit) return g.y;
+        }
+        if (m_isOpenWorldActive && !vge::isTerrainHole(x, z)) {
+            return vge::sampleOpenWorldHeight(x, z);
+        }
+        return std::nullopt;
+    }
+
     void spawnBossEncounter() {
         clearEnemyEntities();
 
@@ -637,16 +792,15 @@ private:
             bool isBoss;
         };
         const std::array<WaveSpec, 3> specs{{
-            {"Black Wind Sovereign [黑风大王]", { 0.0f, 0.0f, -5.8f}, 560.0f, 180.0f, 24.0f, true},
-            {"Temple Guard I",                 {-5.8f, 0.0f, -2.5f}, 145.0f,  85.0f, 16.0f, false},
-            {"Temple Guard II",                { 5.8f, 0.0f, -2.5f}, 145.0f,  85.0f, 16.0f, false},
+            {"黑风大王", { 0.0f, 0.0f, -5.8f}, 560.0f, 180.0f, 24.0f, true},
+            {"禅院妖将甲", {-5.8f, 0.0f, -2.5f}, 145.0f,  85.0f, 16.0f, false},
+            {"禅院妖将乙", { 5.8f, 0.0f, -2.5f}, 145.0f,  85.0f, 16.0f, false},
         }};
 
         for (const auto& sp : specs) {
             vge::Vec3 pos = sp.pos;
-            if (m_collision.triangleCount() > 0) {
-                const auto g = m_collision.sampleGroundHeight(pos.x, pos.z, pos.y + 6.0f, 20.0f);
-                if (g.hit) pos.y = g.y;
+            if (const auto gy = sampleGroundHeightAt(pos.x, pos.z, pos.y + 6.0f)) {
+                pos.y = *gy;
             }
             const auto asset = sp.isBoss
                 ? vge::createBlackWindBossCharacter(*m_assets)
@@ -664,7 +818,7 @@ private:
 
             m_combat.addEnemy(sp.name, root.id, pos, sp.hp, sp.poise, sp.dmg, sp.isBoss);
         }
-        m_statusMsg = "Boss Encounter Ready: 黑风大王! [Tab] Lock-On | [J/K/L/C/Z] | [1-4] Spells";
+        m_statusMsg = "首领战已就绪：黑风大王！[Tab] 锁定 | [J/K/L/C/Z] | [1-4] 法术";
     }
 
     // =========================================================================
@@ -672,15 +826,15 @@ private:
     // =========================================================================
     void setupBlackWindTriggers() {
         m_physics.clearTriggerZones();
-        m_physics.addTriggerZone("Courtyard of Guanyin Temple", {0.0f, 2.0f, 2.0f}, {12.0f, 3.0f, 10.0f});
-        m_physics.addTriggerZone("Main Sanctuary Terrace", {0.0f, 3.0f, -21.0f}, {14.0f, 3.5f, 6.0f});
-        m_physics.addTriggerZone("Keeper's Shrine [土地庙]", {-13.5f, 2.0f, 9.5f}, {4.2f, 2.8f, 4.2f});
+        m_physics.addTriggerZone("观音禅院前庭", {0.0f, 2.0f, 2.0f}, {12.0f, 3.0f, 10.0f});
+        m_physics.addTriggerZone("主殿石台", {0.0f, 3.0f, -21.0f}, {14.0f, 3.5f, 6.0f});
+        m_physics.addTriggerZone("土地庙", {-13.5f, 2.0f, 9.5f}, {4.2f, 2.8f, 4.2f});
     }
 
     void setupStormwindTriggers() {
         m_physics.clearTriggerZones();
-        m_physics.addTriggerZone("Stormwind Trade Plaza", {0.0f, 2.0f, 4.0f}, {7.5f, 3.0f, 6.5f});
-        m_physics.addTriggerZone("Cathedral Steps", {0.0f, 2.0f, -10.0f}, {6.0f, 3.0f, 4.5f});
+        m_physics.addTriggerZone("暴风城贸易广场", {0.0f, 2.0f, 4.0f}, {7.5f, 3.0f, 6.5f});
+        m_physics.addTriggerZone("大教堂阶梯", {0.0f, 2.0f, -10.0f}, {6.0f, 3.0f, 4.5f});
     }
 
     void updateTriggerZones(float dt) {
@@ -697,8 +851,165 @@ private:
         }
     }
 
+    void clearOpenWorldState() {
+        m_openWorld.clear(m_scene, m_physics);
+        for (const auto bid : m_openWorldStaticBodies) {
+            m_physics.removeStaticMesh(bid);
+        }
+        m_openWorldStaticBodies.clear();
+        m_physics.clearExtraStaticMeshes();
+        m_waterVolumes.clear();
+        m_interiorZones.clear();
+        m_isOpenWorldActive = false;
+        m_traversal.dismount();
+        m_traversal.mode = vge::TraversalMode::OnFoot;
+        m_traversal.underwaterBlend = 0.0f;
+        m_traversal.activeWaterSurfaceY = -1000.0f;
+        m_traversal.interiorBlend = 0.0f;
+        m_traversal.interiorSunScale = 1.0f;
+        syncMountVisual();
+    }
+
+    void destroyMountVisual() {
+        if (m_scene.isValid(m_mountRig.root)) m_scene.destroyEntity(m_mountRig.root);
+        m_mountRig = {};
+        m_spawnedMountKind = vge::TraversalMode::OnFoot;
+    }
+
+    void syncMountVisual() {
+        if (m_traversal.mode == vge::TraversalMode::GroundMount) {
+            if (m_spawnedMountKind != vge::TraversalMode::GroundMount) {
+                destroyMountVisual();
+                m_mountRig = vge::spawnWarSteedMount(*m_assets, m_scene, m_player.position);
+                m_spawnedMountKind = vge::TraversalMode::GroundMount;
+            }
+        } else if (m_traversal.mode == vge::TraversalMode::FlyingMount) {
+            if (m_spawnedMountKind != vge::TraversalMode::FlyingMount) {
+                destroyMountVisual();
+                m_mountRig = vge::spawnSkyDragonMount(*m_assets, m_scene, m_player.position);
+                m_spawnedMountKind = vge::TraversalMode::FlyingMount;
+            }
+        } else if (m_spawnedMountKind != vge::TraversalMode::OnFoot) {
+            destroyMountVisual();
+        }
+
+        if (m_scene.isValid(m_mountRig.root)) {
+            auto& rTr = m_scene.transform(m_mountRig.root);
+            rTr.position = m_player.position;
+            rTr.rotationDeg = {m_traversal.visualPitchDeg, m_player.yawDeg, m_traversal.visualRollDeg};
+
+            const float ph = m_traversal.mountAnimPhase;
+            if (m_spawnedMountKind == vge::TraversalMode::GroundMount) {
+                const bool moving = m_traversal.currentSpeedMps > 0.5f;
+                const float bob = moving ? std::abs(std::sin(ph)) * 0.14f : std::sin(ph) * 0.02f;
+                m_scene.transform(m_mountRig.body).position.y = bob;
+                if (m_mountRig.legs.size() == 4) {
+                    const float amp = moving ? 36.0f : 2.0f;
+                    m_scene.transform(m_mountRig.legs[0]).rotationDeg.x =  std::sin(ph) * amp;
+                    m_scene.transform(m_mountRig.legs[1]).rotationDeg.x =  std::sin(ph + 0.5f) * amp;
+                    m_scene.transform(m_mountRig.legs[2]).rotationDeg.x = -std::sin(ph + 0.4f) * amp;
+                    m_scene.transform(m_mountRig.legs[3]).rotationDeg.x = -std::sin(ph + 0.9f) * amp;
+                }
+            } else if (m_spawnedMountKind == vge::TraversalMode::FlyingMount) {
+                const float flap = std::sin(ph) * 32.0f;
+                if (m_scene.isValid(m_mountRig.leftWing))  m_scene.transform(m_mountRig.leftWing).rotationDeg.z = -flap;
+                if (m_scene.isValid(m_mountRig.rightWing)) m_scene.transform(m_mountRig.rightWing).rotationDeg.z =  flap;
+            }
+        }
+    }
+
+    void teleportPlayerTo(const vge::Vec3& pos, float yawDeg, const std::string& label) {
+        m_player.position = pos;
+        m_player.yawDeg = yawDeg;
+        m_orbitYawDeg = yawDeg + 180.0f;
+        m_physics.setCharacterPosition(pos);
+        if (m_isOpenWorldActive) {
+            m_openWorld.update(pos, *m_assets, m_scene, m_physics, 8);
+        }
+        syncPlayerEntityTransform();
+        syncMountVisual();
+        m_discoveryBanner = label;
+        m_discoveryBannerAlpha = 1.65f;
+        m_statusMsg = std::format("已传送至 {}", label);
+    }
+
+    void spawnOpenWorldBosses() {
+        clearEnemyEntities();
+        struct OwBossSpec { const char* name; vge::Vec3 pos; float hp; float poise; float dmg; bool isBoss; };
+        const std::array<OwBossSpec, 4> specs{{
+            {"黑曜城主", {   0.0f,  5.2f, -82.0f}, 620.0f, 190.0f, 24.0f, true},
+            {"王城先锋", {  -6.0f,  5.2f, -80.0f}, 160.0f,  85.0f, 16.0f, false},
+            {"玄阴古妖", {-134.0f, -9.8f, -18.0f}, 720.0f, 220.0f, 28.0f, true},
+            {"溶洞守卫", { 107.2f, -8.2f, -10.0f}, 180.0f,  90.0f, 18.0f, false},
+        }};
+        for (const auto& sp : specs) {
+            vge::Vec3 pos = sp.pos;
+            if (const auto gy = sampleGroundHeightAt(pos.x, pos.z, pos.y + 2.5f)) {
+                pos.y = *gy;
+            }
+            const auto asset = sp.isBoss
+                ? vge::createBlackWindBossCharacter(*m_assets)
+                : vge::createTempleGuardCharacter(*m_assets);
+            const vge::Entity root = m_scene.spawnGltf(asset, pos, 1.0f);
+            m_scene.tag(root).name = sp.name;
+            const vge::Entity wRoot = attachWeaponAssetToCharacter(
+                root,
+                sp.isBoss ? m_bossGlaiveWeapon : m_guardSpearWeapon,
+                sp.isBoss ? 1.15f : 1.0f
+            );
+            m_enemyWeaponRoots.push_back(wRoot);
+            m_combat.addEnemy(sp.name, root.id, pos, sp.hp, sp.poise, sp.dmg, sp.isBoss);
+        }
+    }
+
+    void loadSeamlessOpenWorld() {
+        clearOpenWorldState();
+        for (const auto e : m_worldRoots) {
+            if (m_scene.isValid(e)) m_scene.destroyEntity(e);
+        }
+        m_worldRoots.clear();
+        if (m_scene.isValid(m_customGroundEntity)) {
+            m_scene.destroyEntity(m_customGroundEntity);
+            m_customGroundEntity = vge::kNullEntity;
+        }
+        m_currentWorldKind = "open_world";
+        m_currentWorldPath.clear();
+        m_worldName = "青云大世界";
+        m_collision.clear();
+        m_physics.clearTriggerZones();
+
+        m_waterVolumes = vge::openWorldWaterVolumes();
+        m_interiorZones = vge::openWorldInteriorZones();
+
+        vge::buildOpenWorldLandmarks(*m_assets, m_scene, m_collision, m_physics, m_worldRoots, m_openWorldStaticBodies);
+
+        m_isOpenWorldActive = true;
+        m_worldBounds = {{-256.0f, -20.0f, -256.0f}, {256.0f, 90.0f, 256.0f}};
+        m_openWorld.update({0.0f, 4.0f, 0.0f}, *m_assets, m_scene, m_physics, 25);
+
+        m_physics.addTriggerZone("青云启程台", {0.0f, 5.5f, 0.0f}, {16.0f, 5.0f, 16.0f});
+        m_physics.addTriggerZone("黑曜王城", {0.0f, 9.0f, -92.0f}, {18.0f, 8.0f, 18.0f});
+        m_physics.addTriggerZone("碧波灵湖", {0.0f, -1.0f, 72.0f}, {42.0f, 10.0f, 34.0f});
+        m_physics.addTriggerZone("幽冥溶洞", {108.0f, -3.0f, -10.0f}, {24.0f, 12.0f, 16.0f});
+        m_physics.addTriggerZone("玄阴地宫", {-118.0f, -4.5f, -18.0f}, {32.0f, 11.0f, 14.0f});
+
+        m_player.position = {0.0f, 4.1f, 6.0f};
+        m_player.yawDeg = 180.0f;
+        m_orbitYawDeg = 0.0f;
+        m_orbitPitchDeg = 16.0f;
+        m_physics.createCharacter(m_player.position, 0.42f, 1.75f);
+        syncPlayerEntityTransform();
+
+        m_currentZoneName = "青云启程台";
+        m_pbrRenderer->settings().applyMoodPreset(m_activeMoodPreset);
+        m_pbrRenderer->settings().shadowRadius = 64.0f;
+        m_statusMsg = std::format("已加载无缝大世界（{} 个区块，{} 个碰撞三角面）",
+            m_openWorld.activeChunkCount(), m_physics.staticTriangleCount());
+    }
+
     void replaceWorldEntity(const vge::WorldSceneAsset& world, bool append = false) {
         if (!append) {
+            clearOpenWorldState();
             for (const auto e : m_worldRoots) {
                 if (m_scene.isValid(e)) m_scene.destroyEntity(e);
             }
@@ -734,9 +1045,9 @@ private:
         const auto world = vge::buildBlackWindTempleWorld(*m_assets, m_collision);
         replaceWorldEntity(world);
         setupBlackWindTriggers();
-        m_currentZoneName = "Black Wind Temple [黑风山]";
+        m_currentZoneName = "黑风山观音禅院";
         m_pbrRenderer->settings().applyMoodPreset(m_activeMoodPreset);
-        m_statusMsg = std::format("Loaded '{}' (Jolt {} static tris)", world.name, m_physics.staticTriangleCount());
+        m_statusMsg = std::format("已加载「{}」（{} 个碰撞三角面）", world.name, m_physics.staticTriangleCount());
     }
 
     void loadStormwindPlazaDemo() {
@@ -746,9 +1057,9 @@ private:
         const auto world = vge::buildStormwindPlazaDemo(*m_assets, m_collision);
         replaceWorldEntity(world);
         setupStormwindTriggers();
-        m_currentZoneName = "Stormwind Trade District";
+        m_currentZoneName = "暴风城贸易广场";
         m_pbrRenderer->settings().applyMoodPreset(1);
-        m_statusMsg = std::format("Loaded Stormwind Demo (Jolt {} static tris)", m_physics.staticTriangleCount());
+        m_statusMsg = std::format("已加载暴风城广场示例（{} 个碰撞三角面）", m_physics.staticTriangleCount());
     }
 
     void loadStudioFloor() {
@@ -771,12 +1082,13 @@ private:
         studio.lights.push_back({"Studio_Key", {-3.5f, 3.0f, 3.0f}, {1.0f, 0.88f, 0.68f}, 18.0f, 16.0f});
         studio.lights.push_back({"Studio_Rim", {3.8f, 2.4f, -2.8f}, {0.38f, 0.72f, 1.0f}, 20.0f, 16.0f});
         replaceWorldEntity(studio);
-        m_currentZoneName = "UE5 Look-Dev Studio";
+        m_currentZoneName = "材质光影工作室";
         m_pbrRenderer->settings().enableFog = false;
-        m_statusMsg = "Switched to Look-Dev Studio";
+        m_statusMsg = "已切换至材质光影工作室";
     }
 
     void loadWorldFromPath(const std::filesystem::path& path) {
+        m_resources.markLoading(path);
         try {
             const std::string ext = toLowerCopy(path.extension().string());
             const bool append = m_appendWorldMode && !m_worldRoots.empty();
@@ -814,9 +1126,11 @@ private:
                 }
             }
             m_currentZoneName = m_worldName;
-            m_statusMsg = std::format("Loaded '{}' (Jolt {} tris)", m_worldName, m_physics.staticTriangleCount());
+            m_resources.markLoaded(path);
+            m_statusMsg = std::format("已加载「{}」（{} 个三角面）", m_worldName, m_physics.staticTriangleCount());
         } catch (const std::exception& e) {
-            m_statusMsg = std::format("World load error: {}", e.what());
+            m_resources.markFailed(path, e.what());
+            m_statusMsg = std::format("世界加载失败：{}", e.what());
         }
     }
 
@@ -843,7 +1157,7 @@ private:
             m_physics.setCharacterPosition(m_player.position);
             syncPlayerEntityTransform();
         }
-        m_statusMsg = std::format("Added {:.0f}m ground at Y={:.2f}", size, yHeight);
+        m_statusMsg = std::format("已在高度 Y={:.2f} 添加 {:.0f}米 地面", yHeight, size);
     }
 
     void saveCurrentScene(const std::filesystem::path& path) {
@@ -872,14 +1186,17 @@ private:
             }
             for (const auto& tz : m_physics.triggerZones()) snap.triggers.push_back({tz.name, tz.center, tz.halfExtents});
             vge::saveSceneSnapshot(path, snap);
-            m_statusMsg = std::format("Saved scene '{}'", path.filename().string());
+            m_resources.markLoaded(path);
+            m_statusMsg = std::format("已保存场景「{}」", path.filename().string());
             m_audio.playSfx2D(m_sfxChime, 0.45f, 1.25f);
         } catch (const std::exception& e) {
-            m_statusMsg = std::format("Save error: {}", e.what());
+            m_resources.markFailed(path, e.what());
+            m_statusMsg = std::format("保存失败：{}", e.what());
         }
     }
 
     void loadSavedScene(const std::filesystem::path& path) {
+        m_resources.markLoading(path);
         try {
             const auto snap = vge::loadSceneSnapshot(path);
             clearSpawnedProps();
@@ -905,33 +1222,28 @@ private:
                 spawnDynamicProp(p.kind, p.position, {}, p.scale);
             }
             syncPlayerEntityTransform();
-            m_statusMsg = std::format("Loaded scene '{}'", path.filename().string());
+            m_resources.markLoaded(path);
+            m_statusMsg = std::format("已载入场景「{}」", path.filename().string());
         } catch (const std::exception& e) {
-            m_statusMsg = std::format("Load error: {}", e.what());
+            m_resources.markFailed(path, e.what());
+            m_statusMsg = std::format("载入失败：{}", e.what());
         }
     }
 
     void scheduleAsyncWorldLoad(const std::filesystem::path& path) {
-        m_jobs.submit(path.filename().string(), [this, path]() {
-            if (std::ifstream f(path, std::ios::binary); f) {
-                std::vector<char> scratch(1024 * 1024);
-                while (f.read(scratch.data(), static_cast<std::streamsize>(scratch.size()))) {}
-            }
-            m_jobs.enqueueMainThread([this, path]() { loadWorldFromPath(path); });
+        m_resources.preloadFileAsync(m_jobs, path, [this](const std::filesystem::path& p) {
+            loadWorldFromPath(p);
         });
     }
 
     void scheduleAsyncCharacterLoad(const std::filesystem::path& path) {
-        m_jobs.submit(path.filename().string(), [this, path]() {
-            if (std::ifstream f(path, std::ios::binary); f) {
-                std::vector<char> scratch(1024 * 1024);
-                while (f.read(scratch.data(), static_cast<std::streamsize>(scratch.size()))) {}
-            }
-            m_jobs.enqueueMainThread([this, path]() { loadCharacterFromPath(path, 1.0f); });
+        m_resources.preloadFileAsync(m_jobs, path, [this](const std::filesystem::path& p) {
+            loadCharacterFromPath(p, 1.0f);
         });
     }
 
     void loadCharacterFromPath(const std::filesystem::path& path, float scale = 1.0f) {
+        m_resources.markLoading(path);
         try {
             const std::string ext = toLowerCopy(path.extension().string());
             if (ext == ".m2") {
@@ -943,7 +1255,8 @@ private:
                 refreshBoneNameList();
                 if (m_equippedWeaponKind != EquippedWeaponKind::None) equipWeapon(m_equippedWeaponKind, m_weaponPathInput);
                 syncPlayerEntityTransform();
-                m_statusMsg = std::format("Loaded WoW M2 '{}'", wow.name);
+                m_resources.markLoaded(path);
+                m_statusMsg = std::format("已载入魔兽模型「{}」", wow.name);
             } else if (ext == ".gltf" || ext == ".glb") {
                 const auto gltf = m_assets->loadGltf(path);
                 if (gltf.skeleton == vge::kInvalidSkeletonId) {
@@ -961,15 +1274,18 @@ private:
                 refreshBoneNameList();
                 if (m_equippedWeaponKind != EquippedWeaponKind::None) equipWeapon(m_equippedWeaponKind, m_weaponPathInput);
                 syncPlayerEntityTransform();
-                m_statusMsg = std::format("Loaded Character '{}' ({} anims, yaw {:.0f}°)",
+                m_resources.markLoaded(path);
+                m_statusMsg = std::format("已载入角色「{}」（{} 个动画，偏角 {:.0f}°）",
                     gltf.name, skel.clipCount(), m_player.modelYawOffsetDeg);
             }
         } catch (const std::exception& e) {
-            m_statusMsg = std::format("Character load error: {}", e.what());
+            m_resources.markFailed(path, e.what());
+            m_statusMsg = std::format("角色加载失败：{}", e.what());
         }
     }
 
     void applySkinTextureFromPath(const std::filesystem::path& texPath) {
+        m_resources.markLoading(texPath);
         try {
             const auto texId = m_assets->loadTexture(texPath, true);
             if (!m_scene.isValid(m_activeCharRoot)) return;
@@ -987,9 +1303,11 @@ private:
                     m_assets->replaceMaterialAlbedo(mr->material, texId);
                 }
             }
-            m_statusMsg = std::format("Applied skin '{}'", texPath.filename().string());
+            m_resources.markLoaded(texPath);
+            m_statusMsg = std::format("已应用贴图「{}」", texPath.filename().string());
         } catch (const std::exception& e) {
-            m_statusMsg = std::format("Skin error: {}", e.what());
+            m_resources.markFailed(texPath, e.what());
+            m_statusMsg = std::format("贴图加载失败：{}", e.what());
         }
     }
 
@@ -1013,16 +1331,183 @@ private:
         } else if (ext == ".wav" || ext == ".mp3" || ext == ".flac") {
             m_bgmPath = path;
             (void)m_audio.playBgm(m_bgmPath, m_bgmVolume, true);
-            m_statusMsg = std::format("Playing BGM '{}'", path.filename().string());
+            m_statusMsg = std::format("正在播放背景音乐「{}」", path.filename().string());
         }
     }
 
     void loadHdriSkybox(const std::filesystem::path& path) {
+        m_resources.markLoading(path);
         try {
             m_pbrRenderer->loadHdriSkybox(path);
-            m_statusMsg = std::format("Loaded HDRI skybox '{}'", path.filename().string());
+            m_resources.markLoaded(path);
+            m_statusMsg = std::format("已载入 HDRI 天空盒「{}」", path.filename().string());
         } catch (const std::exception& e) {
-            m_statusMsg = std::format("HDRI error: {}", e.what());
+            m_resources.markFailed(path, e.what());
+            m_statusMsg = std::format("HDRI 加载失败：{}", e.what());
+        }
+    }
+
+    std::size_t hotReloadModifiedTextures() {
+        std::size_t count = 0;
+        const auto modified = m_resources.query(vge::ResourceType::Texture, {}, false);
+        for (const auto* entry : modified) {
+            if (entry->status != vge::ResourceStatus::Modified) continue;
+            if (m_assets->reloadCachedTexture(entry->fullPath)) {
+                m_resources.markLoaded(entry->fullPath);
+                ++count;
+            }
+        }
+        return count;
+    }
+
+    void drawResourceManagerTab() {
+        namespace ui = vge::ui;
+        const auto st = m_resources.computeStats(m_assets.get());
+        const float budgetRatio = (st.budgetBytes > 0)
+            ? static_cast<float>(static_cast<double>(st.totalGpuBytes) / static_cast<double>(st.budgetBytes))
+            : 0.0f;
+
+        ui::text(std::format("索引 {} | 已载入 {} | 待热重载 {} | 失败 {}",
+            st.indexedFileCount, st.loadedEntryCount, st.modifiedEntryCount, st.failedEntryCount));
+        ui::textMuted(std::format("网格 {} ({}) | 贴图 {} ({}) | 材质 {} | 骨骼 {}",
+            st.assetMem.meshCount, vge::formatByteSize(st.assetMem.meshBytes),
+            st.assetMem.textureCount, vge::formatByteSize(st.assetMem.textureBytes),
+            st.assetMem.materialCount, st.assetMem.skeletonCount));
+        const std::string budgetLabel = std::format("显存预算：{} / {}",
+            vge::formatByteSize(st.totalGpuBytes), vge::formatByteSize(st.budgetBytes));
+        ui::progressBar(budgetRatio, budgetLabel.c_str());
+
+        ui::separator();
+        ui::inputText("资源目录", m_resAddRootInput);
+        if (ui::button("添加目录")) {
+            if (!m_resAddRootInput.empty() && m_resources.addRoot("自定义", m_resAddRootInput)) {
+                const std::size_t n = m_resources.scanAllRoots();
+                m_statusMsg = std::format("已添加目录并扫描 {} 个资源文件", n);
+            } else {
+                m_statusMsg = "目录无效或已存在";
+            }
+        }
+        ui::sameLine();
+        if (ui::button("刷新扫描")) {
+            const std::size_t n = m_resources.scanAllRoots();
+            m_statusMsg = std::format("资源扫描完成：共 {} 个文件", n);
+        }
+        ui::sameLine();
+        if (ui::button("热重载贴图")) {
+            const std::size_t n = hotReloadModifiedTextures();
+            m_statusMsg = (n > 0)
+                ? std::format("已热重载 {} 张修改过的贴图", n)
+                : "当前无需要热重载的已缓存贴图";
+        }
+        ui::sameLine();
+        if (ui::button("清理缓存")) {
+            const std::size_t evicted = m_assets->evictMissingTextureCacheEntries();
+            const std::size_t reset = m_resources.releaseUnusedEntries();
+            m_statusMsg = std::format("已清理 {} 条失效贴图缓存，重置 {} 条未使用记录", evicted, reset);
+        }
+
+        ui::separator();
+        ui::inputText("搜索资源", m_resSearchInput);
+        static constexpr std::array<const char*, 6> kTypeLabels{"全部", "模型", "贴图", "天空盒", "音频", "场景"};
+        for (int i = 0; i < 6; ++i) {
+            if (i > 0) ui::sameLine();
+            ui::pushAccentButton(m_resTypeFilter == i);
+            ui::pushId(9000 + i);
+            if (ui::smallButton(kTypeLabels[i])) m_resTypeFilter = i;
+            ui::popId();
+            ui::popAccentButton();
+        }
+        ui::checkbox("仅显示已加载", &m_resLoadedOnly);
+
+        const auto filterType = static_cast<vge::ResourceType>(m_resTypeFilter);
+        const auto entries = m_resources.query(filterType, m_resSearchInput, m_resLoadedOnly);
+        ui::textMuted(std::format("匹配 {} 项（显示前 {} 项）", entries.size(), std::min<std::size_t>(entries.size(), 120)));
+
+        if (ui::beginChild("##ResList", 0.0f, 220.0f, true)) {
+            const std::size_t showCount = std::min<std::size_t>(entries.size(), 120);
+            for (std::size_t i = 0; i < showCount; ++i) {
+                const auto* e = entries[i];
+                ui::pushId(static_cast<int>(e->id));
+
+                // Status badge color
+                float sr = 0.62f, sg = 0.68f, sb = 0.78f;
+                if (e->status == vge::ResourceStatus::Loaded)        { sr = 0.36f; sg = 0.90f; sb = 0.56f; }
+                else if (e->status == vge::ResourceStatus::Modified) { sr = 1.00f; sg = 0.78f; sb = 0.25f; }
+                else if (e->status == vge::ResourceStatus::Loading)  { sr = 0.40f; sg = 0.78f; sb = 1.00f; }
+                else if (e->status == vge::ResourceStatus::Failed)   { sr = 1.00f; sg = 0.36f; sb = 0.34f; }
+
+                ui::textColored(sr, sg, sb, 1.0f, std::format("[{}]", vge::resourceStatusName(e->status)));
+                ui::sameLine();
+                ui::text(std::format("{} ({})", e->displayName, vge::formatByteSize(e->fileSizeBytes)));
+                ui::textMuted(std::format("  {} · {} · 引用 {}", e->rootLabel, e->relativePath, e->refCount));
+
+                if (e->type == vge::ResourceType::Model) {
+                    if (ui::smallButton("载入角色")) {
+                        m_charPathInput = e->fullPath.string();
+                        scheduleAsyncCharacterLoad(e->fullPath);
+                    }
+                    ui::sameLine();
+                    if (ui::smallButton("载入场景")) {
+                        m_worldPathInput = e->fullPath.string();
+                        scheduleAsyncWorldLoad(e->fullPath);
+                    }
+                    ui::sameLine();
+                    if (ui::smallButton("装备武器")) {
+                        m_weaponPathInput = e->fullPath.string();
+                        equipWeapon(EquippedWeaponKind::CustomFile, m_weaponPathInput);
+                    }
+                } else if (e->type == vge::ResourceType::Texture) {
+                    if (ui::smallButton("应用贴图")) applySkinTextureFromPath(e->fullPath);
+                    ui::sameLine();
+                    if (ui::smallButton("热重载")) {
+                        if (m_assets->reloadCachedTexture(e->fullPath)) {
+                            m_resources.markLoaded(e->fullPath);
+                            m_statusMsg = std::format("已热重载贴图「{}」", e->displayName);
+                        } else {
+                            m_statusMsg = "该贴图尚未在缓存中，点击「应用贴图」载入";
+                        }
+                    }
+                } else if (e->type == vge::ResourceType::Hdri) {
+                    if (ui::smallButton("设为天空盒")) {
+                        m_hdriPathInput = e->fullPath.string();
+                        loadHdriSkybox(e->fullPath);
+                    }
+                } else if (e->type == vge::ResourceType::Audio) {
+                    if (ui::smallButton("试听")) m_audio.playSfx2D(e->fullPath, 0.85f);
+                    ui::sameLine();
+                    if (ui::smallButton("BGM")) {
+                        m_bgmPath = e->fullPath;
+                        (void)m_audio.playBgm(m_bgmPath, m_bgmVolume, true);
+                        m_resources.markLoaded(e->fullPath);
+                        m_statusMsg = std::format("正在播放背景音乐「{}」", e->displayName);
+                    }
+                } else if (e->type == vge::ResourceType::Scene) {
+                    if (ui::smallButton("载入")) {
+                        m_sceneFilePath = e->fullPath.string();
+                        loadSavedScene(e->fullPath);
+                    }
+                }
+                ui::separator();
+                ui::popId();
+            }
+        }
+        ui::endChild();
+
+        if (ui::collapsingHeader("已加载 GPU 资源详情", false)) {
+            const auto& meshes = m_assets->meshes();
+            ui::textMuted(std::format("网格清单（共 {} 项，显示前 16 项）：", meshes.size()));
+            const std::size_t mShow = std::min<std::size_t>(meshes.size(), 16);
+            for (std::size_t i = 0; i < mShow; ++i) {
+                ui::textMuted(std::format("  {} · {} 顶点 / {} 三角面",
+                    meshes[i].name, meshes[i].vertexCount, meshes[i].indexCount / 3));
+            }
+            const auto& mats = m_assets->materials();
+            ui::textMuted(std::format("材质清单（共 {} 项，显示前 16 项）：", mats.size()));
+            const std::size_t matShow = std::min<std::size_t>(mats.size(), 16);
+            for (std::size_t i = 0; i < matShow; ++i) {
+                ui::textMuted(std::format("  {} · 金属 {:.2f} / 粗糙 {:.2f}",
+                    mats[i].name, mats[i].params.metallicFactor, mats[i].params.roughnessFactor));
+            }
         }
     }
 
@@ -1070,7 +1555,7 @@ private:
             m_player.grounded = true;
             syncPlayerEntityTransform();
             m_cameraMode = CameraMode::WowPlayCharacter;
-            m_statusMsg = std::format("Dropped player at ({:.1f}, {:.1f}, {:.1f})", hit.point.x, hit.point.y, hit.point.z);
+            m_statusMsg = std::format("已将角色落至 ({:.1f}, {:.1f}, {:.1f})", hit.point.x, hit.point.y, hit.point.z);
         }
     }
 
@@ -1114,8 +1599,8 @@ private:
     void syncPlayerEntityTransform() {
         if (!m_scene.isValid(m_activeCharRoot)) return;
         auto& tr = m_scene.transform(m_activeCharRoot);
-        tr.position = m_player.position;
-        tr.rotationDeg = {0.0f, m_player.yawDeg + m_player.modelYawOffsetDeg, 0.0f};
+        tr.position = m_player.position + vge::Vec3{0.0f, m_traversal.riderSeatOffsetY(), 0.0f};
+        tr.rotationDeg = {m_traversal.visualPitchDeg * 0.45f, m_player.yawDeg + m_player.modelYawOffsetDeg, m_traversal.visualRollDeg * 0.45f};
     }
 
     vge::Vec3 freeFlyForward() const noexcept {
@@ -1149,6 +1634,7 @@ private:
         m_lastMouseY = my;
 
         const bool spaceDown = !kbBlocked && window().isKeyDown(vge::Key::Space);
+        const bool descendDown = !kbBlocked && (window().isKeyDown(vge::Key::LeftControl) || window().isKeyDown(vge::Key::X));
         const bool lightDown = !kbBlocked && (window().isKeyDown(vge::Key::J) || window().isKeyDown(vge::Key::F));
         const bool heavyDown = !kbBlocked && window().isKeyDown(vge::Key::K);
         const bool dodgeDown = !kbBlocked && (window().isKeyDown(vge::Key::L) || window().isKeyDown(vge::Key::LeftAlt));
@@ -1215,37 +1701,78 @@ private:
         const float moveLen = vge::length(moveDir);
         const vge::Vec3 normMoveDir = (moveLen > 0.01f) ? (moveDir * (1.0f / moveLen)) : vge::Vec3{};
 
-        // Step Wukong Combat FSM (rawDt so slow-motion easing runs smoothly!)
+        // Step Wukong Combat FSM only when on foot or ground mount (not swimming/flying)
+        const bool canCombat = (m_traversal.mode == vge::TraversalMode::OnFoot ||
+                                m_traversal.mode == vge::TraversalMode::GroundMount);
         m_combat.update(rawDt, m_player.position, m_player.yawDeg, {
-            .lightAttackPressed = lightPressed,
-            .heavyAttackPressed = heavyPressed,
-            .dodgePressed = dodgePressed,
-            .blockHeld = blockDown,
+            .lightAttackPressed = canCombat && lightPressed,
+            .heavyAttackPressed = canCombat && heavyPressed,
+            .dodgePressed = canCombat && dodgePressed,
+            .blockHeld = canCombat && blockDown,
             .moveDir = normMoveDir,
-        }, &m_collision);
+        }, &m_collision, [this](float x, float z, float topY) {
+            return sampleGroundHeightAt(x, z, topY);
+        });
 
-        vge::Vec3 desiredVel{};
-        bool allowJump = input.jumpPressed;
-        if (m_combat.player.hitstopTimer > 0.0f) {
-            desiredVel = {};
-            allowJump = false;
-        } else if (m_combat.player.isBusy()) {
-            desiredVel = m_combat.player.combatVelocity;
-            allowJump = false;
-        } else if (moveLen > 0.01f) {
-            float spd = input.walkMode ? m_player.walkSpeed : m_player.runSpeed;
-            if (m_combat.player.cloudStepTimer > 0.0f) spd *= 1.45f;
-            else if (m_combat.player.state == vge::CombatState::Block) spd *= 0.45f;
-            else if (input.backward && !input.forward) spd = std::min(spd, m_player.backwardSpeed);
-            desiredVel = normMoveDir * spd;
+        // Compute 3D Traversal Motion (On Foot / War Steed / Sky Dragon / Underwater Swimming + Seamless Interiors)
+        const float rawYawDelta = m_player.yawDeg - prevPlayerYaw;
+        const vge::TraversalUpdateResult travRes = m_traversal.computeDesiredMotion(
+            rawDt,
+            m_player.position,
+            m_player.yawDeg,
+            rawYawDelta,
+            {
+                .horizMoveDir = normMoveDir,
+                .ascendHeld = spaceDown,
+                .descendHeld = descendDown,
+                .boostOrWalkHeld = input.walkMode,
+                .jumpPressed = input.jumpPressed,
+                .rightMouseHeld = rightDown,
+                .cameraPitchDeg = m_orbitPitchDeg,
+                .grounded = m_player.grounded,
+            },
+            m_waterVolumes,
+            m_interiorZones,
+            m_lastCameraEye
+        );
+
+        if (travRes.enteredWater) {
+            m_statusMsg = "已进入水域 · 游泳模式！[空格] 上浮 | [Ctrl/X] 下潜 | 注意氧气！";
+            m_audio.playSfx3D(m_sfxLand, m_player.position, 0.78f);
+            syncMountVisual();
+        }
+        if (travRes.autoDismountedInterior) {
+            m_statusMsg = "进入洞穴/地宫已自动收起飞行坐骑";
+            syncMountVisual();
         }
 
-        if (m_useJoltCharacter) {
-            const auto ps = m_physics.updateCharacter(worldDt, desiredVel, allowJump, m_player.jumpSpeed, m_player.gravity, m_player.stepHeight);
+        vge::Vec3 desiredVel = travRes.desiredVelocity;
+        bool allowJump = travRes.allowJump;
+        if (canCombat && m_combat.player.hitstopTimer > 0.0f) {
+            desiredVel = {};
+            allowJump = false;
+        } else if (canCombat && m_combat.player.isBusy()) {
+            desiredVel = m_combat.player.combatVelocity;
+            allowJump = false;
+        } else if (m_traversal.mode == vge::TraversalMode::OnFoot && m_combat.player.cloudStepTimer > 0.0f) {
+            desiredVel.x *= 1.45f;
+            desiredVel.z *= 1.45f;
+        } else if (m_traversal.mode == vge::TraversalMode::OnFoot && m_combat.player.state == vge::CombatState::Block) {
+            desiredVel.x *= 0.45f;
+            desiredVel.z *= 0.45f;
+        }
+
+        if (travRes.useFree3DPhysics) {
+            const auto ps = m_physics.updateCharacterFree3D(worldDt, desiredVel);
             m_player.position = ps.position;
             m_player.verticalVelocity = ps.velocity.y;
             m_player.grounded = ps.grounded;
-            if (m_player.position.y < m_worldBounds.min.y - 25.0f) {
+        } else if (m_useJoltCharacter) {
+            const auto ps = m_physics.updateCharacter(worldDt, desiredVel, allowJump, travRes.jumpSpeed, m_player.gravity, travRes.stepUpHeight);
+            m_player.position = ps.position;
+            m_player.verticalVelocity = ps.velocity.y;
+            m_player.grounded = ps.grounded;
+            if (!m_isOpenWorldActive && m_player.position.y < m_worldBounds.min.y - 25.0f) {
                 m_player.position = m_collision.safeSpawnPoint();
                 m_physics.setCharacterPosition(m_player.position);
                 m_player.grounded = true;
@@ -1254,6 +1781,43 @@ private:
             m_player.update(worldDt, input, m_collision);
             m_physics.setCharacterPosition(m_player.position);
         }
+
+        // Stream seamless 64m open-world chunks around player with zero loading screens!
+        if (m_isOpenWorldActive) {
+            m_openWorld.update(m_player.position, *m_assets, m_scene, m_physics, 2);
+        }
+
+        // Feed underwater, interior & dynamic player wake states straight to GPU shaders!
+        {
+            auto& rs = m_pbrRenderer->settings();
+            rs.underwaterFactor = m_traversal.underwaterBlend;
+            rs.waterSurfaceY = m_traversal.activeWaterSurfaceY;
+            rs.interiorBlend = m_traversal.interiorBlend;
+            rs.interiorSunScale = m_traversal.interiorSunScale;
+
+            float wakeIntensity = 0.0f;
+            if (const auto wSurf = vge::findWaterSurfaceAt(m_waterVolumes, m_player.position)) {
+                const float heightAbove = std::abs(m_player.position.y - *wSurf);
+                if (m_traversal.mode == vge::TraversalMode::Swimming) {
+                    wakeIntensity = std::clamp(0.45f + m_traversal.currentSpeedMps * 0.08f, 0.45f, 1.0f);
+                } else if (heightAbove < 3.0f) {
+                    wakeIntensity = std::clamp((1.0f - heightAbove / 3.0f) * (0.35f + m_traversal.currentSpeedMps * 0.04f), 0.0f, 0.85f);
+                }
+            }
+            rs.waterWake = {m_player.position.x, m_player.position.y, m_player.position.z, wakeIntensity};
+        }
+
+        // Underwater bubbles & Sky Dragon turbo wind sparks
+        m_traversalVfxTimer += rawDt;
+        if (m_traversal.mode == vge::TraversalMode::Swimming && m_traversalVfxTimer >= 0.14f) {
+            m_traversalVfxTimer = 0.0f;
+            m_vfx.spawnHitSparks(m_player.position + vge::Vec3{0, 1.35f, 0}, {0, 1, 0}, 2, {0.35f, 1.6f, 2.2f, 1.0f}, 2.1f, 0.09f);
+        } else if (m_traversal.mode == vge::TraversalMode::FlyingMount && travRes.boosting && m_traversalVfxTimer >= 0.07f) {
+            m_traversalVfxTimer = 0.0f;
+            m_vfx.spawnHitSparks(m_player.position + vge::Vec3{0, 0.9f, 0}, -normMoveDir, 3, {0.6f, 2.6f, 3.2f, 1.0f}, 4.8f, 0.12f);
+        }
+
+        syncMountVisual();
 
         if (m_combat.player.isAttacking()) m_player.state = vge::CharacterLocomotionState::Attack;
         else if (!m_player.grounded) m_player.state = vge::CharacterLocomotionState::Jump;
@@ -1493,11 +2057,18 @@ private:
             auto& tr = m_scene.transform(ent);
             tr.position = e.position;
 
+            bool hasDeathClip = false;
+            if (const auto* anim = m_scene.tryGetAnimator(ent); anim && anim->skeleton != vge::kInvalidSkeletonId) {
+                hasDeathClip = m_assets->skeleton(anim->skeleton).findClipByName("Death_Fall").has_value();
+            }
+
             float pitchTilt = 0.0f, rollTilt = 0.0f;
             if (!e.isAlive()) {
-                const float fall = std::clamp(e.stateTimer * 3.2f, 0.0f, 1.0f);
-                pitchTilt = -88.0f * fall;
-                tr.position.y += 0.28f * fall;
+                if (!hasDeathClip) {
+                    const float fall = std::clamp(e.stateTimer * 3.2f, 0.0f, 1.0f);
+                    pitchTilt = -88.0f * fall;
+                    tr.position.y += 0.28f * fall;
+                }
             } else if (e.isImmobilized()) {
                 rollTilt = std::sin(elapsedTime() * 45.0f) * 1.2f;
             } else if (e.aiState == vge::EnemyAiState::Staggered) {
@@ -1592,7 +2163,7 @@ private:
     vge::CameraData computeCameraData(float dt) {
         const float aspect = renderer().swapchain().aspectRatio();
         const float dynamicFov = std::clamp(50.0f - m_combat.cameraJuice.fovKickDeg, 36.0f, 66.0f);
-        const vge::Mat4 proj = vge::Mat4::perspectiveVulkan(vge::radians(dynamicFov), aspect, 0.15f, 3000.0f);
+        const vge::Mat4 proj = vge::Mat4::perspectiveVulkan(vge::radians(dynamicFov), aspect, 0.35f, 1600.0f);
         if (m_cameraMode == CameraMode::FreeFlyWorld) {
             const vge::Vec3 fwd = freeFlyForward();
             return {.position = m_flyPos, .view = vge::Mat4::lookAt(m_flyPos, m_flyPos + fwd, {0, 1, 0}), .proj = proj};
@@ -1622,336 +2193,1017 @@ private:
     }
 
     // =========================================================================
-    // Unreal-Style Engine Configuration Studio UI (F1 Toggle)
+    // 虚幻风格引擎配置台 UI（按 F1 切换）
     // =========================================================================
-    void drawUe5StudioUI() {
+    // =========================================================================
+    // UE5 + Unity Style 5-Zone Docked IDE Editor (F1 Toggle)
+    // =========================================================================
+    void pushLog(std::string msg, ConsoleLogLevel level = ConsoleLogLevel::Info) {
+        m_statusMsg = msg;
+        const int totalSec = static_cast<int>(std::max(0.0f, elapsedTime()));
+        m_consoleLogs.push_back(ConsoleLogEntry{
+            .timestamp = std::format("{:02d}:{:02d}", totalSec / 60, totalSec % 60),
+            .level = level,
+            .message = std::move(msg),
+        });
+        while (m_consoleLogs.size() > 200) {
+            m_consoleLogs.pop_front();
+        }
+    }
+
+    void focusSelectedEntity() {
+        if (!m_scene.isValid(m_selectedEntity)) return;
+        const vge::Vec3 pos = m_scene.transform(m_selectedEntity).position;
+        if (m_cameraMode == CameraMode::FreeFlyWorld) {
+            const vge::Vec3 fwd = freeFlyForward();
+            m_flyPos = pos + vge::Vec3{0.0f, 1.4f, 0.0f} - fwd * 8.0f;
+            pushLog(std::format("镜头已聚焦至「{}」", m_scene.tag(m_selectedEntity).name));
+        } else {
+            m_cameraMode = CameraMode::StudioOrbit;
+            m_orbitPitchDeg = 18.0f;
+            m_thirdPersonDist = 6.5f;
+            pushLog(std::format("环绕视角已聚焦至「{}」", m_scene.tag(m_selectedEntity).name));
+        }
+    }
+
+    void spawnEditorPointLight() {
+        const float yr = vge::radians(m_player.yawDeg);
+        const vge::Vec3 fwd{std::sin(yr), 0.0f, std::cos(yr)};
+        const vge::Vec3 pos = m_player.position + fwd * 3.0f + vge::Vec3{0.0f, 2.4f, 0.0f};
+        const std::string name = std::format("场景点光源_{}", ++m_editorLightCounter);
+        const vge::Entity le = m_scene.createEntity(name);
+        m_scene.transform(le).position = pos;
+        m_scene.addLight(le, {
+            .type = vge::LightType::Point,
+            .color = {1.0f, 0.80f, 0.42f},
+            .intensity = 22.0f,
+            .range = 18.0f,
+            .enabled = true,
+        });
+        m_editorLightEntities.push_back(le);
+        m_selectedEntity = le;
+        pushLog(std::format("已创建「{}」", name));
+    }
+
+    bool isDeletableEntity(vge::Entity e) const noexcept {
+        if (!m_scene.isValid(e)) return false;
+        if (std::ranges::find(m_propEntities, e) != m_propEntities.end()) return true;
+        if (std::ranges::find(m_editorLightEntities, e) != m_editorLightEntities.end()) return true;
+        return false;
+    }
+
+    void deleteSelectedEntity() {
+        if (!isDeletableEntity(m_selectedEntity)) {
+            pushLog("仅支持删除场景道具或新建光源", ConsoleLogLevel::Warn);
+            return;
+        }
+        const std::string name = m_scene.tag(m_selectedEntity).name;
+        if (auto it = std::ranges::find(m_propEntities, m_selectedEntity); it != m_propEntities.end()) {
+            m_propEntities.erase(it);
+        }
+        if (auto it = std::ranges::find(m_editorLightEntities, m_selectedEntity); it != m_editorLightEntities.end()) {
+            m_editorLightEntities.erase(it);
+        }
+        m_scene.destroyEntity(m_selectedEntity);
+        m_selectedEntity = vge::kNullEntity;
+        pushLog(std::format("已删除「{}」", name));
+    }
+
+    void drawUe5StudioUI(const vge::EditorLayoutRects& layout) {
         namespace ui = vge::ui;
+        const auto [dispW, dispH] = ui::displaySize();
 
-        // Top Main Menu Bar (File / Mood Presets / Quality / Worlds)
-        if (ui::beginMainMenuBar()) {
-            if (ui::beginMenu("File")) {
-                if (ui::menuItem("Save Scene (.vgescene)")) saveCurrentScene(m_sceneFilePath);
-                if (ui::menuItem("Load Scene (.vgescene)")) loadSavedScene(m_sceneFilePath);
-                ui::separator();
-                if (ui::menuItem("Save Graphics Preset")) {
-                    try { vge::saveGraphicsConfig(m_graphicsConfigPath, m_pbrRenderer->settings()); m_statusMsg = "Saved graphics config!"; }
-                    catch (const std::exception& e) { m_statusMsg = e.what(); }
-                }
-                if (ui::menuItem("Load Graphics Preset")) {
-                    try { m_pbrRenderer->settings() = vge::loadGraphicsConfig(m_graphicsConfigPath); m_statusMsg = "Loaded graphics config!"; }
-                    catch (const std::exception& e) { m_statusMsg = e.what(); }
-                }
-                ui::endMenu();
-            }
-            if (ui::beginMenu("World")) {
-                if (ui::menuItem("Black Wind Temple [黑风山]")) loadBlackWindTemple();
-                if (ui::menuItem("Stormwind Plaza Demo")) loadStormwindPlazaDemo();
-                if (ui::menuItem("UE5 Look-Dev Studio")) loadStudioFloor();
-                ui::endMenu();
-            }
-            if (ui::beginMenu("Quality")) {
-                if (ui::menuItem("Cinematic Epic (UE5)", nullptr, m_activeQualityPreset == 0)) {
-                    m_activeQualityPreset = 0; m_pbrRenderer->settings().applyQualityPreset(0);
-                }
-                if (ui::menuItem("High", nullptr, m_activeQualityPreset == 1)) {
-                    m_activeQualityPreset = 1; m_pbrRenderer->settings().applyQualityPreset(1);
-                }
-                if (ui::menuItem("Performance", nullptr, m_activeQualityPreset == 2)) {
-                    m_activeQualityPreset = 2; m_pbrRenderer->settings().applyQualityPreset(2);
-                }
-                ui::endMenu();
-            }
-            if (ui::beginMenu("Atmosphere")) {
-                static constexpr std::array<const char*, 4> kMoods{"Black Wind Dusk", "Golden Dawn", "Blood Moon Boss", "Jade Mist"};
-                for (int i = 0; i < 4; ++i) {
-                    if (ui::menuItem(kMoods[i], nullptr, m_activeMoodPreset == i)) {
-                        m_activeMoodPreset = i; m_pbrRenderer->settings().applyMoodPreset(i);
-                    }
-                }
-                ui::endMenu();
-            }
-            ui::endMainMenuBar();
+        drawMainMenuBar();
+        drawMainToolbar(layout.toolbar);
+        if (layout.hierarchy.valid()) drawHierarchyPanel(layout.hierarchy);
+        if (layout.inspector.valid()) drawInspectorPanel(layout.inspector);
+        if (layout.bottomDrawer.valid()) drawBottomDrawerPanel(layout.bottomDrawer);
+        drawStatusBar(layout.statusBar);
+
+        // Live draggable splitters between docked zones
+        if (layout.hierarchy.valid()) {
+            ui::drawVerticalSplitter("##SplitHierarchy", layout.hierarchy.right(), layout.hierarchy.y,
+                layout.hierarchy.h, &m_hierarchyWidth, 180.0f, dispW * 0.36f, false);
         }
-
-        // Left Tabbed Studio Configuration Window
-        ui::setNextWindowPos(14.0f, 32.0f);
-        ui::setNextWindowSize(392.0f, 770.0f);
-        if (ui::beginWindow("VGE 2.0 Studio Config [F1 Pure Play]")) {
-            if (!m_statusMsg.empty()) ui::textMuted(m_statusMsg);
-            if (ui::beginTabBar("##StudioTabs")) {
-                // TAB 1: UE5 Graphics, Atmosphere & Post-Processing
-                if (ui::beginTabItem("Graphics")) {
-                    auto& s = m_pbrRenderer->settings();
-                    static const std::vector<std::string> kQual{"Cinematic Epic (UE5)", "High", "Performance"};
-                    if (ui::combo("Quality Preset", &m_activeQualityPreset, kQual)) s.applyQualityPreset(m_activeQualityPreset);
-                    static const std::vector<std::string> kMoods{"Black Wind Dusk (黄昏)", "Golden Dawn (破晓)", "Blood Moon (血月)", "Jade Mist (青岚)"};
-                    if (ui::combo("Mood Preset", &m_activeMoodPreset, kMoods)) s.applyMoodPreset(m_activeMoodPreset);
-
-                    if (ui::collapsingHeader("Skybox & Global Illumination (GI)", true)) {
-                        static const std::vector<std::string> kSkyboxes{
-                            "Black Wind Dusk (晚霞群峰)",
-                            "Golden Dawn (云海破晓)",
-                            "Blood Moon Night (血月星空)",
-                            "Jade Mountain Mist (水墨青岚)",
-                            "Custom HDRI",
-                        };
-                        ui::combo("Skybox Preset", &s.skyboxPreset, kSkyboxes);
-                        ui::textMuted(std::format("Active: {}", m_pbrRenderer->activeSkyboxName()));
-                        ui::checkbox("HDR Cubemap Skybox", &s.enableSkyboxCubemap);
-                        ui::sameLine();
-                        ui::checkbox("Sky Dome", &s.enableSkyDome);
-                        ui::sliderFloat("Skybox Rotation", &s.skyboxRotationDeg, -180.0f, 180.0f);
-                        ui::sliderFloat("Skybox Exposure", &s.skyboxExposure, 0.2f, 3.0f);
-                        ui::inputText("HDRI Path", m_hdriPathInput);
-                        if (ui::button("Load HDRI")) loadHdriSkybox(m_hdriPathInput);
-                        ui::sameLine();
-                        if (ui::button("Rebake Skybox & SH GI")) {
-                            m_pbrRenderer->rebuildEnvironmentMap();
-                            m_statusMsg = "Rebaked HDR cubemap + L2 SH9 GI";
-                        }
-
-                        ui::separator();
-                        ui::sliderFloat("Global Illum (GI)", &s.giStrength, 0.0f, 2.5f);
-                        ui::sliderFloat("IBL Specular", &s.iblStrength, 0.0f, 2.5f);
-                        ui::sliderFloat("Sky Visibility", &s.skyVisibilityStrength, 0.0f, 1.0f);
-                        ui::sliderFloat("Multi-Bounce GI", &s.multiBounceStrength, 0.0f, 1.5f);
-                        ui::checkbox("Real-Time SSGI (Bounce)", &s.enableSsgi);
-                        ui::sliderFloat("SSGI Intensity", &s.ssgiIntensity, 0.0f, 2.5f);
-                        ui::sliderFloat("SSGI Radius", &s.ssgiRadius, 0.6f, 8.0f);
-
-                        ui::separator();
-                        ui::checkbox("Dynamic Day-Night Cycle", &s.enableDynamicTimeOfDay);
-                        ui::sliderFloat("Time of Day (h)", &s.timeOfDayHours, 0.0f, 24.0f);
-                        ui::sliderFloat("Cycle Speed", &s.timeOfDaySpeed, 0.05f, 2.0f);
-                        ui::sliderFloat("Sun Azimuth", &s.sunAzimuthDeg, -180.0f, 180.0f);
-                        ui::sliderFloat("Sun Elevation", &s.sunElevationDeg, 6.0f, 88.0f);
-                        ui::sliderFloat("Sun Intensity", &s.sunIntensity, 0.5f, 12.0f);
-                        ui::colorEdit3("Sun Color", &s.sunColor.x);
-                        ui::colorEdit3("Zenith Color", &s.skyZenithColor.x);
-                        ui::colorEdit3("Horizon Color", &s.skyHorizonColor.x);
-                        ui::sliderFloat("Cloud Coverage", &s.cloudCoverage, 0.0f, 1.0f);
-                    }
-                    if (ui::collapsingHeader("CSM Shadows & SSAO", false)) {
-                        ui::checkbox("3-Cascade 4K Shadow Atlas", &s.enableShadows);
-                        ui::sliderFloat("Shadow Softness", &s.shadowSoftness, 0.3f, 2.5f);
-                        ui::sliderFloat("Shadow Radius", &s.shadowRadius, 14.0f, 110.0f);
-                        ui::checkbox("SSAO (Half-Res Bilateral)", &s.enableSsao);
-                        ui::sliderFloat("SSAO Radius", &s.ssaoRadius, 0.15f, 2.0f);
-                        ui::sliderFloat("SSAO Intensity", &s.ssaoIntensity, 0.0f, 2.0f);
-                    }
-                    if (ui::collapsingHeader("Height Fog, God-Rays & Bloom", false)) {
-                        ui::checkbox("Exponential Height Fog", &s.enableFog);
-                        ui::colorEdit3("Fog Color", &s.fogColor.x);
-                        ui::sliderFloat("Fog Density", &s.fogDensity, 0.0f, 0.035f);
-                        ui::sliderFloat("Fog Mie Scatter", &s.fogMieScatter, 0.0f, 1.6f);
-                        ui::checkbox("Volumetric Sun God-Rays", &s.enableGodRays);
-                        ui::sliderFloat("God-Ray Weight", &s.godRayWeight, 0.0f, 1.0f);
-                        ui::checkbox("Dual-Kawase HDR Bloom", &s.enableBloom);
-                        ui::sliderFloat("Bloom Threshold", &s.bloomThreshold, 0.4f, 3.0f);
-                        ui::sliderFloat("Bloom Intensity", &s.bloomIntensity, 0.0f, 1.5f);
-                    }
-                    if (ui::collapsingHeader("Color Grading & Anti-Aliasing", false)) {
-                        static const std::vector<std::string> kTm{"ACES Filmic", "AgX Cinema (UE5)", "Reinhard Extended"};
-                        ui::combo("Tone Mapper", &s.toneMapper, kTm);
-                        ui::checkbox("Tone Mapping", &s.enableToneMapping);
-                        ui::checkbox("FXAA Anti-Aliasing", &s.enableFxaa);
-                        ui::checkbox("Frustum Culling", &s.enableFrustumCulling);
-                        if (m_pbrRenderer->supportsWireframe()) ui::checkbox("Wireframe", &s.wireframe);
-                        ui::sliderFloat("Exposure", &s.exposure, 0.25f, 3.0f);
-                        ui::sliderFloat("Contrast", &s.contrast, 0.7f, 1.5f);
-                        ui::sliderFloat("Saturation", &s.saturation, 0.0f, 1.8f);
-                        ui::sliderFloat("Warm / Cool Temp", &s.colorTempShift, -0.5f, 0.5f);
-                        ui::sliderFloat("Vignette", &s.vignetteStrength, 0.0f, 0.8f);
-                        ui::sliderFloat("Film Grain", &s.filmGrain, 0.0f, 0.06f);
-                        ui::sliderFloat("Chromatic Aberr.", &s.chromaticAberration, 0.0f, 0.01f);
-                    }
-                    ui::separator();
-                    ui::inputText("Config JSON", m_graphicsConfigPath);
-                    if (ui::button("Save Preset")) {
-                        try { vge::saveGraphicsConfig(m_graphicsConfigPath, s); m_statusMsg = "Saved graphics preset"; }
-                        catch (const std::exception& e) { m_statusMsg = e.what(); }
-                    }
-                    ui::sameLine();
-                    if (ui::button("Load Preset")) {
-                        try { s = vge::loadGraphicsConfig(m_graphicsConfigPath); m_statusMsg = "Loaded graphics preset"; }
-                        catch (const std::exception& e) { m_statusMsg = e.what(); }
-                    }
-                    ui::endTabItem();
-                }
-
-                // TAB 2: Wuxia Combat, Boss AI & Hit-Feel
-                if (ui::beginTabItem("Combat")) {
-                    ui::text(std::format("Stance: {} | Focus: {:.0f}/300 ({} Orbs)",
-                        vge::stanceName(m_combat.player.stance), m_combat.player.focusPoints, m_combat.player.focusOrbs()));
-                    ui::progressBar(m_combat.player.focusPoints / 300.0f, "Focus Charge");
-                    if (ui::button("Smash [劈棍]")) m_combat.player.stance = vge::WuxiaStance::Smash;
-                    ui::sameLine();
-                    if (ui::button("Pillar [立棍]")) m_combat.player.stance = vge::WuxiaStance::Pillar;
-                    ui::sameLine();
-                    if (ui::button("Thrust [戳棍]")) m_combat.player.stance = vge::WuxiaStance::Thrust;
-
-                    ui::separator();
-                    if (ui::button("Respawn Boss Wave")) spawnBossEncounter();
-                    ui::sameLine();
-                    if (ui::button("Shrine Restore")) m_combat.restAtShrine(m_player.position);
-                    if (ui::button("+3 Focus Orbs")) m_combat.player.addFocus(300.0f);
-                    ui::sameLine();
-                    if (ui::button("Lock [Tab]")) (void)m_combat.toggleOrCycleLockOn(m_player.position);
-
-                    ui::checkbox("Training Dummies (Passive)", &m_combat.enemiesPassiveDummy);
-                    ui::checkbox("Hero God Mode", &m_combat.player.godMode);
-                    ui::sliderFloat("Hitstop Scale", &m_combat.cameraJuice.hitstopScale, 0.0f, 2.0f);
-                    ui::sliderFloat("Cam Shake Scale", &m_combat.cameraJuice.shakeScale, 0.0f, 2.0f);
-                    ui::endTabItem();
-                }
-
-                // TAB 3: Character, Bone-Socket Weapon & Gizmo Material Inspector
-                if (ui::beginTabItem("Character")) {
-                    if (ui::button("Destined One (AAA)")) loadDestinedOneHero();
-                    ui::sameLine();
-                    if (ui::button("HeroKnight")) loadCharacterFromPath(m_assetDir / "wow_demo" / "HeroKnight.m2", 1.0f);
-                    ui::inputText("Char Path", m_charPathInput);
-                    if (ui::button("Load Char Async")) scheduleAsyncCharacterLoad(m_charPathInput);
-                    if (ui::sliderFloat("Facing Offset", &m_player.modelYawOffsetDeg, -180.0f, 180.0f)) syncPlayerEntityTransform();
-                    if (ui::button("Flip Facing 180°")) {
-                        m_player.modelYawOffsetDeg += 180.0f;
-                        if (m_player.modelYawOffsetDeg > 180.0f) m_player.modelYawOffsetDeg -= 360.0f;
-                        syncPlayerEntityTransform();
-                    }
-
-                    ui::separator();
-                    ui::text("Bone-Socket Weapon Equip");
-                    if (ui::button("Ruyi Staff [金箍棒]")) equipWeapon(EquippedWeaponKind::RuyiStaff);
-                    ui::sameLine();
-                    if (ui::button("Blade [轩辕剑]")) equipWeapon(EquippedWeaponKind::XuanYuanBlade);
-                    ui::sameLine();
-                    if (ui::button("Unequip")) equipWeapon(EquippedWeaponKind::None);
-                    ui::inputText("Custom Weapon", m_weaponPathInput);
-                    if (ui::button("Equip Custom .glb/.obj")) equipWeapon(EquippedWeaponKind::CustomFile, m_weaponPathInput);
-
-                    if (!m_boneNames.empty()) {
-                        if (ui::combo("Hand Bone", &m_weaponBoneIndex, m_boneNames)) syncWeaponAttachment();
-                    }
-                    bool wChanged = false;
-                    wChanged |= ui::dragFloat3("Socket Pos", &m_weaponOffsetPos.x, 0.01f);
-                    wChanged |= ui::dragFloat3("Socket Rot", &m_weaponOffsetRot.x, 1.0f);
-                    wChanged |= ui::sliderFloat("Weapon Scale", &m_weaponScale, 0.2f, 2.5f);
-                    if (wChanged) syncWeaponAttachment();
-
-                    ui::separator();
-                    if (m_scene.isValid(m_selectedEntity)) {
-                        ui::text(std::format("Selected: {}", m_scene.tag(m_selectedEntity).name));
-                        static const std::vector<std::string> kG{"Translate", "Rotate", "Scale"};
-                        int gm = static_cast<int>(m_gizmoState.mode);
-                        if (ui::combo("Gizmo Mode", &gm, kG)) m_gizmoState.mode = static_cast<vge::GizmoMode>(gm);
-                        if (auto* mr = m_scene.tryGetMeshRenderer(m_selectedEntity)) {
-                            auto& mp = m_assets->material(mr->material).params;
-                            bool mc = false;
-                            mc |= ui::colorEdit3("Albedo", &mp.baseColorFactor.x);
-                            mc |= ui::sliderFloat("Metallic", &mp.metallicFactor, 0.0f, 1.0f);
-                            mc |= ui::sliderFloat("Roughness", &mp.roughnessFactor, 0.04f, 1.0f);
-                            mc |= ui::sliderFloat("Clearcoat", &mp.clearcoatFactor, 0.0f, 1.0f);
-                            mc |= ui::sliderFloat("Subsurface", &mp.subsurfaceStrength, 0.0f, 1.0f);
-                            mc |= ui::sliderFloat("Rim Light", &mp.rimStrength, 0.0f, 1.5f);
-                            if (mc) m_assets->syncMaterialToGpu(mr->material);
-                        }
-                    } else {
-                        ui::textMuted("Left-click hero or prop in 3D view for Gizmo.");
-                    }
-                    ui::endTabItem();
-                }
-
-                // TAB 4: World, Physics Props & Scene JSON
-                if (ui::beginTabItem("World")) {
-                    static const std::vector<std::string> kModes{"Wuxia 3rd-Person", "Free-Fly (3000m)", "Studio Orbit"};
-                    int mi = static_cast<int>(m_cameraMode);
-                    if (ui::combo("Camera [F2]", &mi, kModes)) m_cameraMode = static_cast<CameraMode>(mi);
-
-                    if (ui::button("Black Wind Temple")) { loadBlackWindTemple(); spawnBossEncounter(); }
-                    ui::sameLine();
-                    if (ui::button("Stormwind")) loadStormwindPlazaDemo();
-                    ui::sameLine();
-                    if (ui::button("Studio")) loadStudioFloor();
-
-                    ui::inputText("World Path", m_worldPathInput);
-                    if (ui::button("Load Async")) scheduleAsyncWorldLoad(m_worldPathInput);
-                    ui::sameLine();
-                    ui::checkbox("Append", &m_appendWorldMode);
-                    if (ui::button("+Ground")) addOrUpdateGroundPlane(m_customGroundY);
-                    ui::sameLine();
-                    if (ui::button("Drop Hero [G]")) dropPlayerUnderCamera();
-
-                    ui::separator();
-                    ui::textMuted(std::format("Jolt: {} static tris | {} dyn bodies | {} triggers",
-                        m_physics.staticTriangleCount(), m_physics.dynamicBodyCount(), m_physics.triggerZones().size()));
-                    if (ui::button("+Crate")) {
-                        const float yr = vge::radians(m_player.yawDeg);
-                        const vge::Vec3 fwd{std::sin(yr), 0, std::cos(yr)};
-                        spawnDynamicProp("crate", m_player.position + fwd * 2.0f + vge::Vec3{0, 1.6f, 0}, fwd * 6.0f + vge::Vec3{0, 2.5f, 0});
-                    }
-                    ui::sameLine();
-                    if (ui::button("+Gold Orb")) {
-                        const float yr = vge::radians(m_player.yawDeg);
-                        const vge::Vec3 fwd{std::sin(yr), 0, std::cos(yr)};
-                        spawnDynamicProp("sphere", m_player.position + fwd * 2.0f + vge::Vec3{0, 1.6f, 0}, fwd * 8.5f + vge::Vec3{0, 3.0f, 0});
-                    }
-                    ui::sameLine();
-                    if (ui::button("Clear Props")) clearSpawnedProps();
-                    ui::checkbox("Jolt CharacterVirtual", &m_useJoltCharacter);
-                    ui::checkbox("Camera Wall-Collision", &m_enableCameraCollision);
-
-                    ui::separator();
-                    ui::inputText("Scene File", m_sceneFilePath);
-                    if (ui::button("Save .vgescene")) saveCurrentScene(m_sceneFilePath);
-                    ui::sameLine();
-                    if (ui::button("Load .vgescene")) loadSavedScene(m_sceneFilePath);
-                    ui::endTabItem();
-                }
-
-                // TAB 5: Audio Mixer
-                if (ui::beginTabItem("Audio")) {
-                    ui::textMuted(std::format("miniaudio: {} | Active Voices: {}", m_audio.isReady() ? "Ready" : "Silent", m_audio.activeVoiceCount()));
-                    bool muted = m_audio.isMuted();
-                    if (ui::checkbox("Mute", &muted)) m_audio.setMuted(muted);
-                    float mv = m_audio.masterVolume();
-                    if (ui::sliderFloat("Master Vol", &mv, 0.0f, 1.5f)) m_audio.setMasterVolume(mv);
-                    if (ui::sliderFloat("BGM Vol", &m_bgmVolume, 0.0f, 1.0f)) m_audio.setBgmVolume(m_bgmVolume);
-                    if (ui::button("Play BGM")) (void)m_audio.playBgm(m_bgmPath, m_bgmVolume, true);
-                    ui::sameLine();
-                    if (ui::button("Stop BGM")) m_audio.stopBgm();
-                    if (ui::button("Test Gong")) m_audio.playSfx2D(m_sfxRockSolid, 0.8f);
-                    ui::sameLine();
-                    if (ui::button("Test 定身")) m_audio.playSfx2D(m_sfxImmobilize, 0.8f);
-                    ui::endTabItem();
-                }
-                ui::endTabBar();
-            }
+        if (layout.inspector.valid()) {
+            ui::drawVerticalSplitter("##SplitInspector", layout.inspector.x, layout.inspector.y,
+                layout.inspector.h, &m_inspectorWidth, 180.0f, dispW * 0.36f, true);
         }
-        ui::endWindow();
+        if (layout.bottomDrawer.valid()) {
+            ui::drawHorizontalSplitter("##SplitBottom", 0.0f, layout.bottomDrawer.y,
+                dispW, &m_bottomDrawerHeight, 120.0f, std::max(140.0f, dispH * 0.50f));
+        }
+    }
 
-        // Right Panel: Live RenderGraph, VMA & Performance Profiler
-        const auto ext = renderer().swapchain().extent();
-        ui::setNextWindowPos(static_cast<float>(ext.width > 340 ? ext.width - 336 : 420), 32.0f);
-        ui::setNextWindowSize(322.0f, 440.0f);
-        if (ui::beginWindow("VGE RenderGraph & Profiler")) {
-            const float fps = m_lastDt > 1e-5f ? 1.0f / m_lastDt : 0.0f;
-            ui::text(std::format("FPS: {:.1f} ({:.2f} ms) | TimeScale: {:.2f}x", fps, m_lastDt * 1000.0f, m_combat.worldTimeScale()));
-            ui::textMuted(context().deviceProperties().deviceName.data());
-            ui::plotLines("Frame ms", m_frameTimes, 0.0f, 33.3f, 34.0f);
+    void drawMainMenuBar() {
+        namespace ui = vge::ui;
+        if (!ui::beginMainMenuBar()) return;
 
-            const auto st = allocator().stats();
-            ui::text(std::format("Draws: {} | Culled: {} | Sparks: {}", m_pbrRenderer->lastDrawnMeshes(), m_pbrRenderer->lastCulledMeshes(), m_vfx.activeParticleCount()));
-            ui::text(std::format("VMA: {} allocs ({:.2f} MB)", st.allocationCount, static_cast<double>(st.usedBytes) / (1024.0 * 1024.0)));
-            ui::textMuted(std::format("Jobs: {} workers | {} pending", m_jobs.workerCount(), m_jobs.pendingJobCount()));
+        if (ui::beginMenu("文件")) {
+            if (ui::menuItem("保存场景 (.vgescene)##menu")) saveCurrentScene(m_sceneFilePath);
+            if (ui::menuItem("载入场景 (.vgescene)##menu")) loadSavedScene(m_sceneFilePath);
             ui::separator();
+            if (ui::menuItem("保存画质预设##menu")) {
+                try { vge::saveGraphicsConfig(m_graphicsConfigPath, m_pbrRenderer->settings()); pushLog("已保存画质配置！"); }
+                catch (const std::exception& e) { pushLog(e.what(), ConsoleLogLevel::Error); }
+            }
+            if (ui::menuItem("载入画质预设##menu")) {
+                try { m_pbrRenderer->settings() = vge::loadGraphicsConfig(m_graphicsConfigPath); pushLog("已载入画质配置！"); }
+                catch (const std::exception& e) { pushLog(e.what(), ConsoleLogLevel::Error); }
+            }
+            ui::separator();
+            if (ui::menuItem("重新扫描资源目录##menu")) {
+                const std::size_t n = m_resources.scanAllRoots();
+                pushLog(std::format("资源扫描完成：共 {} 个文件", n));
+            }
+            if (ui::menuItem("热重载已修改贴图##menu")) {
+                const std::size_t n = hotReloadModifiedTextures();
+                pushLog(n > 0 ? std::format("已热重载 {} 张修改过的贴图", n) : "当前无需要热重载的已缓存贴图");
+            }
+            ui::endMenu();
+        }
+        if (ui::beginMenu("编辑")) {
+            if (ui::menuItem("平移工具", nullptr, m_gizmoState.mode == vge::GizmoMode::Translate))
+                m_gizmoState.mode = vge::GizmoMode::Translate;
+            if (ui::menuItem("旋转工具", nullptr, m_gizmoState.mode == vge::GizmoMode::Rotate))
+                m_gizmoState.mode = vge::GizmoMode::Rotate;
+            if (ui::menuItem("缩放工具", nullptr, m_gizmoState.mode == vge::GizmoMode::Scale))
+                m_gizmoState.mode = vge::GizmoMode::Scale;
+            ui::separator();
+            if (ui::menuItem("聚焦选中对象", "F")) focusSelectedEntity();
+            if (ui::menuItem("落至镜头下方", "G")) dropPlayerUnderCamera();
+            if (ui::menuItem("删除选中对象")) deleteSelectedEntity();
+            ui::endMenu();
+        }
+        if (ui::beginMenu("世界")) {
+            if (ui::menuItem("无缝大世界（青云）##menu")) { loadSeamlessOpenWorld(); spawnOpenWorldBosses(); }
+            if (ui::menuItem("黑风山观音禅院##menu")) loadBlackWindTemple();
+            if (ui::menuItem("暴风城广场示例##menu")) loadStormwindPlazaDemo();
+            if (ui::menuItem("材质光影工作室##menu")) loadStudioFloor();
+            ui::endMenu();
+        }
+        if (ui::beginMenu("创建")) {
+            if (ui::menuItem("新建点光源")) spawnEditorPointLight();
+            if (ui::menuItem("物理木箱")) {
+                const float yr = vge::radians(m_player.yawDeg);
+                const vge::Vec3 fwd{std::sin(yr), 0, std::cos(yr)};
+                spawnDynamicProp("crate", m_player.position + fwd * 2.4f + vge::Vec3{0, 1.6f, 0}, fwd * 4.5f + vge::Vec3{0, 2.0f, 0});
+                pushLog("已创建物理木箱");
+            }
+            if (ui::menuItem("鎏金物理球")) {
+                const float yr = vge::radians(m_player.yawDeg);
+                const vge::Vec3 fwd{std::sin(yr), 0, std::cos(yr)};
+                spawnDynamicProp("sphere", m_player.position + fwd * 2.4f + vge::Vec3{0, 1.6f, 0}, fwd * 6.5f + vge::Vec3{0, 2.5f, 0});
+                pushLog("已创建鎏金物理球");
+            }
+            if (ui::menuItem("添加自定义地面")) addOrUpdateGroundPlane(m_customGroundY);
+            ui::separator();
+            if (ui::menuItem("重置首领波次")) spawnBossEncounter();
+            if (ui::menuItem("土地庙满状态休整")) m_combat.restAtShrine(m_player.position);
+            ui::endMenu();
+        }
+        if (ui::beginMenu("画质")) {
+            if (ui::menuItem("影视级史诗 (UE5)", nullptr, m_activeQualityPreset == 0)) {
+                m_activeQualityPreset = 0; m_pbrRenderer->settings().applyQualityPreset(0);
+            }
+            if (ui::menuItem("高画质", nullptr, m_activeQualityPreset == 1)) {
+                m_activeQualityPreset = 1; m_pbrRenderer->settings().applyQualityPreset(1);
+            }
+            if (ui::menuItem("性能优先", nullptr, m_activeQualityPreset == 2)) {
+                m_activeQualityPreset = 2; m_pbrRenderer->settings().applyQualityPreset(2);
+            }
+            ui::endMenu();
+        }
+        if (ui::beginMenu("氛围")) {
+            static constexpr std::array<const char*, 4> kMoods{"黑风晚霞", "云海破晓", "血月首领", "水墨青岚"};
+            for (int i = 0; i < 4; ++i) {
+                if (ui::menuItem(kMoods[i], nullptr, m_activeMoodPreset == i)) {
+                    m_activeMoodPreset = i; m_pbrRenderer->settings().applyMoodPreset(i);
+                }
+            }
+            ui::endMenu();
+        }
+        if (ui::beginMenu("窗口")) {
+            if (ui::menuItem("场景层级 (Hierarchy)", nullptr, m_showHierarchy)) m_showHierarchy = !m_showHierarchy;
+            if (ui::menuItem("属性检视器 (Inspector)", nullptr, m_showInspector)) m_showInspector = !m_showInspector;
+            if (ui::menuItem("底部抽屉 (内容/控制台/性能)", nullptr, m_showBottomDrawer)) m_showBottomDrawer = !m_showBottomDrawer;
+            ui::separator();
+            if (ui::menuItem("重置默认布局")) {
+                m_showHierarchy = true;
+                m_showInspector = true;
+                m_showBottomDrawer = true;
+                m_hierarchyWidth = 256.0f;
+                m_inspectorWidth = 332.0f;
+                m_bottomDrawerHeight = 216.0f;
+            }
+            if (ui::menuItem("纯净游玩模式", "F1")) m_showEditorPanels = false;
+            ui::endMenu();
+        }
 
-            const auto& rg = m_pbrRenderer->renderGraph();
-            ui::textMuted(std::format("Sync2 Barriers/Frame: {} | {} Passes", rg.lastBarrierCount(), rg.passSummaries().size()));
-            for (const auto& p : rg.passSummaries()) {
-                ui::textMuted(std::format("  {} [R:{} W:{} B:{}]", p.name, p.readCount, p.writeCount, p.barrierCount));
+        const auto [dispW, dispH] = ui::displaySize();
+        (void)dispH;
+        const std::string badge = std::format("VGE 2.4  ·  {}", m_worldName);
+        if (dispW > 760.0f) {
+            ui::sameLine(dispW - 220.0f);
+            ui::textMuted(badge);
+        }
+        ui::endMainMenuBar();
+    }
+
+    void drawMainToolbar(const vge::UiRect& r) {
+        namespace ui = vge::ui;
+        if (!ui::beginToolbar("##VgeMainToolbar", r.x, r.y, r.w, r.h)) {
+            ui::endToolbar();
+            return;
+        }
+
+        // Left: Transform Gizmo Tools
+        ui::pushAccentButton(m_gizmoState.mode == vge::GizmoMode::Translate);
+        if (ui::button("平移##tb")) m_gizmoState.mode = vge::GizmoMode::Translate;
+        ui::popAccentButton();
+        ui::sameLine();
+        ui::pushAccentButton(m_gizmoState.mode == vge::GizmoMode::Rotate);
+        if (ui::button("旋转##tb")) m_gizmoState.mode = vge::GizmoMode::Rotate;
+        ui::popAccentButton();
+        ui::sameLine();
+        ui::pushAccentButton(m_gizmoState.mode == vge::GizmoMode::Scale);
+        if (ui::button("缩放##tb")) m_gizmoState.mode = vge::GizmoMode::Scale;
+        ui::popAccentButton();
+        ui::sameLine();
+        if (ui::button("落地[G]##tb")) dropPlayerUnderCamera();
+
+        // Center: Play-In-Editor Controls (Unity/UE5)
+        if (r.w > 780.0f) {
+            ui::sameLine(std::max(240.0f, r.w * 0.5f - 108.0f));
+        } else {
+            ui::sameLine();
+        }
+        ui::pushButtonColor(0.14f, 0.52f, 0.28f, 1.0f);
+        if (ui::button("▶ 游玩 (F1)##tb")) {
+            m_showEditorPanels = false;
+            m_editorPaused = false;
+        }
+        ui::popButtonColor();
+        ui::sameLine();
+        if (m_editorPaused) ui::pushButtonColor(0.76f, 0.52f, 0.12f, 1.0f);
+        else ui::pushButtonColor(0.18f, 0.19f, 0.23f, 1.0f);
+        if (ui::button(m_editorPaused ? "继续##tb" : "|| 暂停##tb")) {
+            m_editorPaused = !m_editorPaused;
+            pushLog(m_editorPaused ? "仿真已暂停（支持自由浏览视角与单帧步进）" : "仿真已恢复运行");
+        }
+        ui::popButtonColor();
+        ui::sameLine();
+        if (ui::button("▶| 单帧##tb")) {
+            m_editorPaused = true;
+            m_stepOneFrame = true;
+        }
+
+        // Right: Camera / Mount / Wireframe / Live FPS
+        if (r.w > 980.0f) {
+            ui::sameLine(r.w - 360.0f);
+            ui::setNextItemWidth(108.0f);
+            static const std::vector<std::string> kModes{"第三人称", "自由飞行", "环绕检视"};
+            int mi = static_cast<int>(m_cameraMode);
+            if (ui::combo("##tbCam", &mi, kModes)) m_cameraMode = static_cast<CameraMode>(mi);
+            ui::sameLine();
+            if (ui::button("战马##tb")) {
+                if (m_traversal.toggleGroundMount(m_traversal.mode == vge::TraversalMode::Swimming)) syncMountVisual();
+            }
+            ui::sameLine();
+            if (ui::button("应龙##tb")) {
+                const bool tight = (m_traversal.activeInteriorKind == vge::InteriorKind::Cave || m_traversal.activeInteriorKind == vge::InteriorKind::Dungeon);
+                if (m_traversal.toggleFlyingMount(tight)) syncMountVisual();
+            }
+            if (m_pbrRenderer->supportsWireframe()) {
+                ui::sameLine();
+                ui::pushAccentButton(m_pbrRenderer->settings().wireframe);
+                if (ui::button("线框##tb")) m_pbrRenderer->settings().wireframe = !m_pbrRenderer->settings().wireframe;
+                ui::popAccentButton();
+            }
+            ui::sameLine();
+            const float fps = m_lastDt > 1e-5f ? 1.0f / m_lastDt : 0.0f;
+            ui::textColored(0.95f, 0.78f, 0.30f, 1.0f, std::format("{:.0f} FPS", fps));
+        }
+
+        ui::endToolbar();
+    }
+
+    void drawHierarchyPanel(const vge::UiRect& r) {
+        namespace ui = vge::ui;
+        if (!ui::beginDockedPane("场景层级 (Hierarchy)##Pane", r.x, r.y, r.w, r.h, true)) {
+            ui::endWindow();
+            return;
+        }
+
+        ui::setNextItemWidth(-1.0f);
+        ui::inputText("##HierSearch", m_hierarchySearch);
+
+        static constexpr std::array<const char*, 5> kFilters{"全部", "角色", "光源", "道具", "世界"};
+        for (int i = 0; i < 5; ++i) {
+            if (i > 0) ui::sameLine();
+            ui::pushAccentButton(m_hierarchyFilter == i);
+            ui::pushId(8100 + i);
+            if (ui::smallButton(kFilters[i])) m_hierarchyFilter = i;
+            ui::popId();
+            ui::popAccentButton();
+        }
+        ui::separator();
+
+        auto matchesSearch = [&](std::string_view label) {
+            if (m_hierarchySearch.empty()) return true;
+            std::string hay(label), needle = m_hierarchySearch;
+            std::ranges::transform(hay, hay.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+            std::ranges::transform(needle, needle.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+            return hay.find(needle) != std::string::npos;
+        };
+
+        const auto [availW, availH] = ui::getContentRegionAvail();
+        (void)availW;
+        if (ui::beginChild("##HierTree", 0.0f, std::max(60.0f, availH - 30.0f), true)) {
+            // 1. Hero & Mount
+            if ((m_hierarchyFilter == 0 || m_hierarchyFilter == 1) && ui::treeNode("主角与坐骑##grp", false, false, true)) {
+                if (m_scene.isValid(m_activeCharRoot)) {
+                    const std::string hLabel = std::format("● {}##hero", m_scene.tag(m_activeCharRoot).name);
+                    if (matchesSearch(hLabel)) {
+                        ui::treeNode(hLabel.c_str(), m_selectedEntity == m_activeCharRoot, true);
+                        if (ui::isItemClicked()) m_selectedEntity = m_activeCharRoot;
+                    }
+                }
+                if (m_scene.isValid(m_weaponRoot)) {
+                    const std::string wLabel = std::format("● 武器: {}##weap", m_scene.tag(m_weaponRoot).name);
+                    if (matchesSearch(wLabel)) {
+                        ui::treeNode(wLabel.c_str(), m_selectedEntity == m_weaponRoot, true);
+                        if (ui::isItemClicked()) m_selectedEntity = m_weaponRoot;
+                    }
+                }
+                ui::treePop();
+            }
+
+            // 2. Bosses & Enemies
+            if ((m_hierarchyFilter == 0 || m_hierarchyFilter == 1) && !m_combat.enemies.empty()) {
+                if (ui::treeNode("首领与敌人##grp", false, false, true)) {
+                    for (const auto& e : m_combat.enemies) {
+                        const vge::Entity ent{e.entityId};
+                        if (!m_scene.isValid(ent)) continue;
+                        const std::string label = std::format("{} ({:.0f}/{:.0f})##en{}",
+                            e.name, e.hp, e.maxHp, e.id);
+                        if (!matchesSearch(e.name)) continue;
+                        ui::treeNode(label.c_str(), m_selectedEntity == ent, true);
+                        if (ui::isItemClicked()) m_selectedEntity = ent;
+                    }
+                    ui::treePop();
+                }
+            }
+
+            // 3. Lights
+            if (m_hierarchyFilter == 0 || m_hierarchyFilter == 2) {
+                if (ui::treeNode("场景光源##grp", false, false, false)) {
+                    for (const auto e : m_scene.entities()) {
+                        if (!m_scene.tryGetLight(e)) continue;
+                        const std::string name = m_scene.tag(e).name;
+                        if (!matchesSearch(name)) continue;
+                        const std::string label = std::format("▲ {}##lt{}", name, e.id);
+                        ui::treeNode(label.c_str(), m_selectedEntity == e, true);
+                        if (ui::isItemClicked()) m_selectedEntity = e;
+                    }
+                    ui::treePop();
+                }
+            }
+
+            // 4. Physics Props
+            if ((m_hierarchyFilter == 0 || m_hierarchyFilter == 3) && !m_propEntities.empty()) {
+                if (ui::treeNode("物理道具##grp", false, false, true)) {
+                    for (const auto e : m_propEntities) {
+                        if (!m_scene.isValid(e)) continue;
+                        const std::string name = m_scene.tag(e).name;
+                        if (!matchesSearch(name)) continue;
+                        const std::string label = std::format("■ {}##pr{}", name, e.id);
+                        ui::treeNode(label.c_str(), m_selectedEntity == e, true);
+                        if (ui::isItemClicked()) m_selectedEntity = e;
+                    }
+                    ui::treePop();
+                }
+            }
+
+            // 5. World Roots
+            if ((m_hierarchyFilter == 0 || m_hierarchyFilter == 4) && !m_worldRoots.empty()) {
+                if (ui::treeNode("世界与地形##grp", false, false, false)) {
+                    for (const auto e : m_worldRoots) {
+                        if (!m_scene.isValid(e)) continue;
+                        const std::string name = m_scene.tag(e).name;
+                        if (!matchesSearch(name)) continue;
+                        const std::string label = std::format("◆ {}##wr{}", name, e.id);
+                        ui::treeNode(label.c_str(), m_selectedEntity == e, true);
+                        if (ui::isItemClicked()) m_selectedEntity = e;
+                    }
+                    ui::treePop();
+                }
             }
         }
+        ui::endChild();
+
+        // Bottom Hierarchy quick actions
+        if (ui::smallButton("+光源")) spawnEditorPointLight();
+        ui::sameLine();
+        if (ui::smallButton("+木箱")) {
+            const float yr = vge::radians(m_player.yawDeg);
+            const vge::Vec3 fwd{std::sin(yr), 0, std::cos(yr)};
+            spawnDynamicProp("crate", m_player.position + fwd * 2.2f + vge::Vec3{0, 1.6f, 0}, fwd * 4.0f + vge::Vec3{0, 2.0f, 0});
+        }
+        ui::sameLine();
+        if (ui::smallButton("+金球")) {
+            const float yr = vge::radians(m_player.yawDeg);
+            const vge::Vec3 fwd{std::sin(yr), 0, std::cos(yr)};
+            spawnDynamicProp("sphere", m_player.position + fwd * 2.2f + vge::Vec3{0, 1.6f, 0}, fwd * 6.0f + vge::Vec3{0, 2.5f, 0});
+        }
+        ui::sameLine();
+        if (ui::smallButton("聚焦")) focusSelectedEntity();
+        ui::sameLine();
+        if (ui::smallButton("删除")) deleteSelectedEntity();
+
         ui::endWindow();
+    }
+
+    void drawInspectorEntityTab() {
+        namespace ui = vge::ui;
+        if (!m_scene.isValid(m_selectedEntity)) {
+            ui::textMuted("在左侧「场景层级」或 3D 视口左键点击任意对象，即可检视并编辑其组件属性。");
+            ui::separator();
+            if (ui::button("选中当前主角")) m_selectedEntity = m_activeCharRoot;
+            ui::sameLine();
+            if (ui::button("新建测试点光源")) spawnEditorPointLight();
+            return;
+        }
+
+        const vge::Entity sel = m_selectedEntity;
+        ui::textColored(0.95f, 0.78f, 0.30f, 1.0f, std::format("对象：{}", m_scene.tag(sel).name));
+        ui::sameLine();
+        ui::textMuted(std::format("(ID #{})", sel.id));
+        if (ui::smallButton("聚焦 [F]")) focusSelectedEntity();
+        ui::sameLine();
+        if (ui::smallButton("重置变换")) {
+            auto& tr = m_scene.transform(sel);
+            tr.rotationDeg = {};
+            tr.scale = {1.0f, 1.0f, 1.0f};
+            if (sel == m_activeCharRoot) {
+                m_player.yawDeg = 180.0f;
+                syncPlayerEntityTransform();
+            }
+        }
+        if (isDeletableEntity(sel)) {
+            ui::sameLine();
+            ui::pushButtonColor(0.58f, 0.16f, 0.16f, 1.0f);
+            if (ui::smallButton("删除对象")) {
+                ui::popButtonColor();
+                deleteSelectedEntity();
+                return;
+            }
+            ui::popButtonColor();
+        }
+        ui::separator();
+
+        // Component: Transform (UE5 / Unity colored XYZ bars)
+        if (ui::collapsingHeader("Transform 变换组件", true)) {
+            auto& tr = m_scene.transform(sel);
+            if (ui::drawVec3Control("位置", &tr.position.x, 0.0f, 0.05f)) {
+                if (sel == m_activeCharRoot) {
+                    m_player.position = tr.position;
+                    m_physics.setCharacterPosition(tr.position);
+                } else if (const auto* rb = m_scene.tryGetRigidBody(sel)) {
+                    m_physics.setBodyPosition(rb->bodyId, tr.position);
+                }
+            }
+            (void)ui::drawVec3Control("旋转", &tr.rotationDeg.x, 0.0f, 0.5f);
+            (void)ui::drawVec3Control("缩放", &tr.scale.x, 1.0f, 0.02f);
+        }
+
+        // Component: MeshRenderer & PBR Material
+        if (auto* mr = m_scene.tryGetMeshRenderer(sel)) {
+            if (ui::collapsingHeader("MeshRenderer 与 PBR 材质", true)) {
+                ui::checkbox("可见##mr", &mr->visible);
+                ui::sameLine();
+                ui::checkbox("投射阴影##mr", &mr->castShadow);
+                auto& mat = m_assets->material(mr->material);
+                ui::textMuted(std::format("材质：{}", mat.name));
+                auto& mp = mat.params;
+                bool mc = false;
+                mc |= ui::colorEdit3("基础色", &mp.baseColorFactor.x);
+                mc |= ui::sliderFloat("金属度", &mp.metallicFactor, 0.0f, 1.0f);
+                mc |= ui::sliderFloat("粗糙度", &mp.roughnessFactor, 0.04f, 1.0f);
+                mc |= ui::sliderFloat("清漆层", &mp.clearcoatFactor, 0.0f, 1.0f);
+                mc |= ui::sliderFloat("次表面散射", &mp.subsurfaceStrength, 0.0f, 1.0f);
+                mc |= ui::sliderFloat("边缘光", &mp.rimStrength, 0.0f, 1.5f);
+                if (mc) m_assets->syncMaterialToGpu(mr->material);
+            }
+        }
+
+        // Component: Light
+        if (auto* lt = m_scene.tryGetLight(sel)) {
+            if (ui::collapsingHeader("Light 光源组件", true)) {
+                ui::checkbox("启用光源##lt", &lt->enabled);
+                ui::colorEdit3("光照颜色##lt", &lt->color.x);
+                ui::sliderFloat("强度##lt", &lt->intensity, 0.0f, 80.0f);
+                ui::sliderFloat("影响半径##lt", &lt->range, 1.0f, 100.0f);
+            }
+        }
+
+        // Component: Animator
+        if (auto* anim = m_scene.tryGetAnimator(sel); anim && anim->skeleton != vge::kInvalidSkeletonId) {
+            if (ui::collapsingHeader("Animator 骨骼动画", true)) {
+                const auto& skel = m_assets->skeleton(anim->skeleton);
+                ui::checkbox("播放中##anim", &anim->playing);
+                ui::sameLine();
+                ui::checkbox("循环##anim", &anim->looping);
+                ui::sliderFloat("播放倍速##anim", &anim->playbackSpeed, 0.0f, 3.0f);
+                if (!skel.clips.empty()) {
+                    std::vector<std::string> clipNames;
+                    clipNames.reserve(skel.clips.size());
+                    for (const auto& c : skel.clips) clipNames.push_back(c.name);
+                    int clipIdx = static_cast<int>(std::min<std::size_t>(anim->currentClip, clipNames.size() - 1));
+                    if (ui::combo("动作片段##anim", &clipIdx, clipNames)) {
+                        anim->playClip(static_cast<std::uint32_t>(clipIdx), 0.14f, anim->looping, true);
+                    }
+                }
+            }
+        }
+    }
+
+    void drawInspectorPanel(const vge::UiRect& r) {
+        namespace ui = vge::ui;
+        if (!ui::beginDockedPane("属性检视器 (Inspector)##Pane", r.x, r.y, r.w, r.h, true)) {
+            ui::endWindow();
+            return;
+        }
+        if (ui::beginTabBar("##InspectorTabs")) {
+            if (ui::beginTabItem("检视")) {
+                drawInspectorEntityTab();
+                ui::endTabItem();
+            }
+            if (ui::beginTabItem("环境")) {
+                auto& s = m_pbrRenderer->settings();
+                static const std::vector<std::string> kQual{"影视级史诗 (UE5)", "高画质", "性能优先"};
+                if (ui::combo("画质预设", &m_activeQualityPreset, kQual)) s.applyQualityPreset(m_activeQualityPreset);
+                static const std::vector<std::string> kMoods{"黑风晚霞（黄昏）", "云海破晓（晨曦）", "血月星空（首领）", "水墨青岚（雾景）"};
+                if (ui::combo("氛围预设", &m_activeMoodPreset, kMoods)) s.applyMoodPreset(m_activeMoodPreset);
+
+                if (ui::collapsingHeader("天空盒与全局光照 (GI)", true)) {
+                    static const std::vector<std::string> kSkyboxes{"黑风晚霞群峰", "云海破晓", "血月星空", "水墨青岚", "自定义 HDRI"};
+                    ui::combo("天空盒预设", &s.skyboxPreset, kSkyboxes);
+                    ui::textMuted(std::format("当前天空盒：{}", m_pbrRenderer->activeSkyboxName()));
+                    ui::checkbox("HDR 立方体天空盒", &s.enableSkyboxCubemap);
+                    ui::sameLine();
+                    ui::checkbox("程序化穹顶", &s.enableSkyDome);
+                    ui::sliderFloat("天空盒旋转", &s.skyboxRotationDeg, -180.0f, 180.0f);
+                    ui::sliderFloat("天空盒曝光", &s.skyboxExposure, 0.2f, 3.0f);
+                    ui::inputText("HDRI 路径", m_hdriPathInput);
+                    if (ui::button("载入 HDRI")) loadHdriSkybox(m_hdriPathInput);
+                    ui::sameLine();
+                    if (ui::button("重烘焙天空与 SH")) {
+                        m_pbrRenderer->rebuildEnvironmentMap();
+                        pushLog("已重烘焙 HDR 立方体贴图与 L2 SH9 全局光照");
+                    }
+                    ui::separator();
+                    ui::sliderFloat("全局光照 (GI)", &s.giStrength, 0.0f, 2.5f);
+                    ui::sliderFloat("IBL 镜面反射", &s.iblStrength, 0.0f, 2.5f);
+                    ui::sliderFloat("天光可见度", &s.skyVisibilityStrength, 0.0f, 1.0f);
+                    ui::sliderFloat("多次反弹 GI", &s.multiBounceStrength, 0.0f, 1.5f);
+                    ui::checkbox("实时 SSGI", &s.enableSsgi);
+                    ui::sliderFloat("SSGI 强度", &s.ssgiIntensity, 0.0f, 2.5f);
+                    ui::sliderFloat("SSGI 半径", &s.ssgiRadius, 0.6f, 8.0f);
+                    ui::separator();
+                    ui::checkbox("动态昼夜循环", &s.enableDynamicTimeOfDay);
+                    ui::sliderFloat("当前时间 (h)", &s.timeOfDayHours, 0.0f, 24.0f);
+                    ui::sliderFloat("昼夜流速", &s.timeOfDaySpeed, 0.05f, 2.0f);
+                    ui::sliderFloat("太阳方位角", &s.sunAzimuthDeg, -180.0f, 180.0f);
+                    ui::sliderFloat("太阳高度角", &s.sunElevationDeg, 6.0f, 88.0f);
+                    ui::sliderFloat("太阳强度", &s.sunIntensity, 0.5f, 12.0f);
+                    ui::colorEdit3("太阳颜色", &s.sunColor.x);
+                    ui::colorEdit3("天顶颜色", &s.skyZenithColor.x);
+                    ui::colorEdit3("地平线颜色", &s.skyHorizonColor.x);
+                    ui::sliderFloat("云层覆盖率", &s.cloudCoverage, 0.0f, 1.0f);
+                }
+                if (ui::collapsingHeader("级联阴影 (CSM) 与 SSAO", false)) {
+                    ui::checkbox("三层 4K 级联阴影", &s.enableShadows);
+                    ui::sliderFloat("阴影柔和度", &s.shadowSoftness, 0.3f, 2.5f);
+                    ui::sliderFloat("阴影覆盖半径", &s.shadowRadius, 14.0f, 110.0f);
+                    ui::checkbox("SSAO 双边滤波", &s.enableSsao);
+                    ui::sliderFloat("SSAO 半径", &s.ssaoRadius, 0.15f, 2.0f);
+                    ui::sliderFloat("SSAO 强度", &s.ssaoIntensity, 0.0f, 2.0f);
+                }
+                if (ui::collapsingHeader("高度雾、丁达尔光与泛光", false)) {
+                    ui::checkbox("指数高度雾", &s.enableFog);
+                    ui::colorEdit3("雾效颜色", &s.fogColor.x);
+                    ui::sliderFloat("雾气浓度", &s.fogDensity, 0.0f, 0.035f);
+                    ui::sliderFloat("米氏散射", &s.fogMieScatter, 0.0f, 1.6f);
+                    ui::checkbox("体积丁达尔光", &s.enableGodRays);
+                    ui::sliderFloat("丁达尔光权重", &s.godRayWeight, 0.0f, 1.0f);
+                    ui::checkbox("HDR 泛光", &s.enableBloom);
+                    ui::sliderFloat("泛光阈值", &s.bloomThreshold, 0.4f, 3.0f);
+                    ui::sliderFloat("泛光强度", &s.bloomIntensity, 0.0f, 1.5f);
+                }
+                if (ui::collapsingHeader("色彩分级与抗锯齿", false)) {
+                    static const std::vector<std::string> kTm{"ACES 电影色调", "AgX 影院色调 (UE5)", "Reinhard 扩展"};
+                    ui::combo("色调映射", &s.toneMapper, kTm);
+                    ui::checkbox("启用色调映射", &s.enableToneMapping);
+                    ui::checkbox("FXAA 抗锯齿", &s.enableFxaa);
+                    ui::checkbox("视锥体剔除", &s.enableFrustumCulling);
+                    if (m_pbrRenderer->supportsWireframe()) ui::checkbox("线框模式", &s.wireframe);
+                    ui::sliderFloat("曝光度", &s.exposure, 0.25f, 3.0f);
+                    ui::sliderFloat("对比度", &s.contrast, 0.7f, 1.5f);
+                    ui::sliderFloat("饱和度", &s.saturation, 0.0f, 1.8f);
+                    ui::sliderFloat("冷暖色温", &s.colorTempShift, -0.5f, 0.5f);
+                    ui::sliderFloat("暗角强度", &s.vignetteStrength, 0.0f, 0.8f);
+                    ui::sliderFloat("胶片颗粒", &s.filmGrain, 0.0f, 0.06f);
+                    ui::sliderFloat("色散像差", &s.chromaticAberration, 0.0f, 0.01f);
+                }
+                ui::separator();
+                ui::inputText("配置 JSON", m_graphicsConfigPath);
+                if (ui::button("保存预设##graphics")) {
+                    try { vge::saveGraphicsConfig(m_graphicsConfigPath, s); pushLog("已保存画质预设"); }
+                    catch (const std::exception& e) { pushLog(e.what(), ConsoleLogLevel::Error); }
+                }
+                ui::sameLine();
+                if (ui::button("载入预设##graphics")) {
+                    try { s = vge::loadGraphicsConfig(m_graphicsConfigPath); pushLog("已载入画质预设"); }
+                    catch (const std::exception& e) { pushLog(e.what(), ConsoleLogLevel::Error); }
+                }
+                ui::endTabItem();
+            }
+            if (ui::beginTabItem("角色")) {
+                if (ui::button("天命人（精雕）")) loadDestinedOneHero();
+                ui::sameLine();
+                if (ui::button("魔兽骑士")) loadCharacterFromPath(m_assetDir / "wow_demo" / "HeroKnight.m2", 1.0f);
+                ui::inputText("角色路径", m_charPathInput);
+                if (ui::button("异步载入角色")) scheduleAsyncCharacterLoad(m_charPathInput);
+                if (ui::sliderFloat("朝向偏角", &m_player.modelYawOffsetDeg, -180.0f, 180.0f)) syncPlayerEntityTransform();
+                if (ui::button("翻转朝向 180°")) {
+                    m_player.modelYawOffsetDeg += 180.0f;
+                    if (m_player.modelYawOffsetDeg > 180.0f) m_player.modelYawOffsetDeg -= 360.0f;
+                    syncPlayerEntityTransform();
+                }
+                ui::separator();
+                ui::text("骨骼挂点武器装备");
+                if (ui::button("如意金箍棒")) equipWeapon(EquippedWeaponKind::RuyiStaff);
+                ui::sameLine();
+                if (ui::button("轩辕剑")) equipWeapon(EquippedWeaponKind::XuanYuanBlade);
+                ui::sameLine();
+                if (ui::button("卸下")) equipWeapon(EquippedWeaponKind::None);
+                ui::inputText("自定义武器", m_weaponPathInput);
+                if (ui::button("装备自定义 .glb/.obj")) equipWeapon(EquippedWeaponKind::CustomFile, m_weaponPathInput);
+                if (!m_boneNames.empty()) {
+                    if (ui::combo("手持骨骼", &m_weaponBoneIndex, m_boneNames)) syncWeaponAttachment();
+                }
+                bool wChanged = false;
+                wChanged |= ui::drawVec3Control("挂点偏移", &m_weaponOffsetPos.x, 0.0f, 0.01f);
+                wChanged |= ui::drawVec3Control("挂点旋转", &m_weaponOffsetRot.x, 0.0f, 1.0f);
+                wChanged |= ui::sliderFloat("武器缩放", &m_weaponScale, 0.2f, 2.5f);
+                if (wChanged) syncWeaponAttachment();
+                ui::endTabItem();
+            }
+            if (ui::beginTabItem("世界与战斗")) {
+                if (ui::collapsingHeader("武侠战斗与打击感", true)) {
+                    ui::text(std::format("{} | {:.0f}/300（{}豆）",
+                        vge::stanceName(m_combat.player.stance), m_combat.player.focusPoints, m_combat.player.focusOrbs()));
+                    ui::progressBar(m_combat.player.focusPoints / 300.0f, "蓄力棍势");
+                    if (ui::button("劈棍##st")) m_combat.player.stance = vge::WuxiaStance::Smash;
+                    ui::sameLine();
+                    if (ui::button("立棍##st")) m_combat.player.stance = vge::WuxiaStance::Pillar;
+                    ui::sameLine();
+                    if (ui::button("戳棍##st")) m_combat.player.stance = vge::WuxiaStance::Thrust;
+                    if (ui::button("重置首领")) spawnBossEncounter();
+                    ui::sameLine();
+                    if (ui::button("土地庙休整")) m_combat.restAtShrine(m_player.position);
+                    ui::sameLine();
+                    if (ui::button("+3豆")) m_combat.player.addFocus(300.0f);
+                    ui::checkbox("木桩模式", &m_combat.enemiesPassiveDummy);
+                    ui::sameLine();
+                    ui::checkbox("无敌模式", &m_combat.player.godMode);
+                    ui::sliderFloat("定帧倍率", &m_combat.cameraJuice.hitstopScale, 0.0f, 2.0f);
+                    ui::sliderFloat("震镜倍率", &m_combat.cameraJuice.shakeScale, 0.0f, 2.0f);
+                }
+                if (ui::collapsingHeader("无缝世界与传送", true)) {
+                    if (ui::button("无缝大世界##wd")) { loadSeamlessOpenWorld(); spawnOpenWorldBosses(); }
+                    ui::sameLine();
+                    if (ui::button("黑风禅院##wd")) { loadBlackWindTemple(); spawnBossEncounter(); }
+                    if (ui::button("暴风城##wd")) loadStormwindPlazaDemo();
+                    ui::sameLine();
+                    if (ui::button("工作室##wd")) loadStudioFloor();
+                    if (m_isOpenWorldActive) {
+                        const auto lms = vge::openWorldLandmarks();
+                        for (std::size_t i = 0; i < lms.size(); ++i) {
+                            if (i % 2 == 1) ui::sameLine();
+                            if (ui::smallButton(lms[i].name.c_str())) teleportPlayerTo(lms[i].teleportPos, lms[i].yawDeg, lms[i].name);
+                        }
+                    }
+                    ui::inputText("世界路径", m_worldPathInput);
+                    if (ui::button("异步载入世界")) scheduleAsyncWorldLoad(m_worldPathInput);
+                    ui::sameLine();
+                    ui::checkbox("追加模式", &m_appendWorldMode);
+                    if (ui::button("+添加地面")) addOrUpdateGroundPlane(m_customGroundY);
+                    ui::sameLine();
+                    if (ui::button("落至镜头[G]")) dropPlayerUnderCamera();
+                    ui::checkbox("Jolt 角色控制", &m_useJoltCharacter);
+                    ui::checkbox("相机防穿墙", &m_enableCameraCollision);
+                    ui::inputText("场景文件", m_sceneFilePath);
+                    if (ui::button("保存 .vgescene##wd")) saveCurrentScene(m_sceneFilePath);
+                    ui::sameLine();
+                    if (ui::button("载入 .vgescene##wd")) loadSavedScene(m_sceneFilePath);
+                }
+                if (ui::collapsingHeader("音频混音台", false)) {
+                    bool muted = m_audio.isMuted();
+                    if (ui::checkbox("全局静音", &muted)) m_audio.setMuted(muted);
+                    float mv = m_audio.masterVolume();
+                    if (ui::sliderFloat("主音量", &mv, 0.0f, 1.5f)) m_audio.setMasterVolume(mv);
+                    if (ui::sliderFloat("音乐音量", &m_bgmVolume, 0.0f, 1.0f)) m_audio.setBgmVolume(m_bgmVolume);
+                    if (ui::button("播放 BGM")) (void)m_audio.playBgm(m_bgmPath, m_bgmVolume, true);
+                    ui::sameLine();
+                    if (ui::button("停止 BGM")) m_audio.stopBgm();
+                    if (ui::button("试听铜头")) m_audio.playSfx2D(m_sfxRockSolid, 0.8f);
+                    ui::sameLine();
+                    if (ui::button("试听定身")) m_audio.playSfx2D(m_sfxImmobilize, 0.8f);
+                }
+                ui::endTabItem();
+            }
+            ui::endTabBar();
+        }
+        ui::endWindow();
+    }
+
+    void drawContentBrowserCardGrid() {
+        namespace ui = vge::ui;
+        const auto [availW, availH] = ui::getContentRegionAvail();
+        (void)availH;
+        const float leftTreeW = std::clamp(availW * 0.17f, 124.0f, 185.0f);
+
+        // Left Sub-Pane: Type & Root Directory Tree (Unity Project Style)
+        if (ui::beginChild("##CbLeft", leftTreeW, -1.0f, true)) {
+            ui::textMuted("资源分类");
+            static constexpr std::array<const char*, 6> kTypeLabels{"全部资源", "模型资产", "贴图纹理", "天空盒 HDR", "音频音效", "场景文件"};
+            for (int i = 0; i < 6; ++i) {
+                ui::pushId(9400 + i);
+                if (ui::selectable(kTypeLabels[i], m_resTypeFilter == i)) m_resTypeFilter = i;
+                ui::popId();
+            }
+            ui::separator();
+            ui::textMuted("监控目录");
+            for (const auto& rt : m_resources.roots()) {
+                ui::text(std::format("◆ {}", rt.label));
+            }
+        }
+        ui::endChild();
+        ui::sameLine();
+
+        // Right Sub-Pane: Toolbar + UE5 Card Grid
+        if (ui::beginChild("##CbRight", 0.0f, -1.0f, false)) {
+            ui::setNextItemWidth(180.0f);
+            ui::inputText("##CbSearch", m_resSearchInput);
+            ui::sameLine();
+            ui::checkbox("仅已加载", &m_resLoadedOnly);
+            ui::sameLine();
+            if (ui::smallButton("刷新扫描")) {
+                const std::size_t n = m_resources.scanAllRoots();
+                pushLog(std::format("资源扫描完成：共 {} 个文件", n));
+            }
+            ui::sameLine();
+            if (ui::smallButton("热重载贴图")) {
+                const std::size_t n = hotReloadModifiedTextures();
+                pushLog(n > 0 ? std::format("已热重载 {} 张贴图", n) : "暂无待热重载贴图");
+            }
+            ui::sameLine();
+            if (ui::smallButton("清理缓存")) {
+                const std::size_t ev = m_assets->evictMissingTextureCacheEntries();
+                const std::size_t rs = m_resources.releaseUnusedEntries();
+                pushLog(std::format("清理 {} 条失效缓存，重置 {} 条未引用记录", ev, rs));
+            }
+            ui::sameLine();
+            const auto st = m_resources.computeStats(m_assets.get());
+            ui::textMuted(std::format("显存 {}/{}",
+                vge::formatByteSize(st.totalGpuBytes), vge::formatByteSize(st.budgetBytes)));
+
+            const auto entries = m_resources.query(static_cast<vge::ResourceType>(m_resTypeFilter), m_resSearchInput, m_resLoadedOnly);
+            if (ui::beginChild("##CbCards", 0.0f, -1.0f, true)) {
+                const auto [gridW, gridH] = ui::getContentRegionAvail();
+                (void)gridH;
+                constexpr float cardW = 148.0f;
+                constexpr float cardH = 86.0f;
+                const int cols = std::max(1, static_cast<int>((gridW + 6.0f) / (cardW + 6.0f)));
+                const std::size_t showCount = std::min<std::size_t>(entries.size(), 96);
+
+                for (std::size_t i = 0; i < showCount; ++i) {
+                    const auto* e = entries[i];
+                    if (i % static_cast<std::size_t>(cols) != 0) ui::sameLine();
+                    ui::pushId(static_cast<int>(e->id));
+                    if (ui::beginChild("##card", cardW, cardH, true)) {
+                        // Color-coded type bar (UE5 Content Browser aesthetic)
+                        float cr = 0.45f, cg = 0.50f, cb = 0.58f;
+                        if (e->type == vge::ResourceType::Model)        { cr = 0.24f; cg = 0.58f; cb = 0.96f; }
+                        else if (e->type == vge::ResourceType::Texture) { cr = 0.22f; cg = 0.78f; cb = 0.46f; }
+                        else if (e->type == vge::ResourceType::Hdri)    { cr = 0.94f; cg = 0.62f; cb = 0.16f; }
+                        else if (e->type == vge::ResourceType::Audio)   { cr = 0.70f; cg = 0.40f; cb = 0.92f; }
+                        else if (e->type == vge::ResourceType::Scene)   { cr = 0.92f; cg = 0.76f; cb = 0.24f; }
+                        ui::drawCardHeaderBar(cr, cg, cb, 4.0f);
+
+                        std::string shortName = e->displayName;
+                        if (shortName.size() > 16) shortName = shortName.substr(0, 14) + "…";
+                        ui::text(shortName);
+                        if (ui::isItemHovered()) ui::setTooltip(e->relativePath);
+
+                        float sr = 0.58f, sg = 0.64f, sb = 0.72f;
+                        if (e->status == vge::ResourceStatus::Loaded)        { sr = 0.34f; sg = 0.88f; sb = 0.54f; }
+                        else if (e->status == vge::ResourceStatus::Modified) { sr = 1.00f; sg = 0.76f; sb = 0.22f; }
+                        else if (e->status == vge::ResourceStatus::Failed)   { sr = 1.00f; sg = 0.34f; sb = 0.32f; }
+                        ui::textColored(sr, sg, sb, 1.0f, std::format("● {}", vge::resourceStatusName(e->status)));
+                        ui::sameLine();
+                        ui::textMuted(vge::formatByteSize(e->fileSizeBytes));
+
+                        if (e->type == vge::ResourceType::Model) {
+                            if (ui::smallButton("角色")) { m_charPathInput = e->fullPath.string(); scheduleAsyncCharacterLoad(e->fullPath); }
+                            ui::sameLine();
+                            if (ui::smallButton("场景")) { m_worldPathInput = e->fullPath.string(); scheduleAsyncWorldLoad(e->fullPath); }
+                            ui::sameLine();
+                            if (ui::smallButton("武器")) { m_weaponPathInput = e->fullPath.string(); equipWeapon(EquippedWeaponKind::CustomFile, m_weaponPathInput); }
+                        } else if (e->type == vge::ResourceType::Texture) {
+                            if (ui::smallButton("应用")) applySkinTextureFromPath(e->fullPath);
+                            ui::sameLine();
+                            if (ui::smallButton("重载")) {
+                                if (m_assets->reloadCachedTexture(e->fullPath)) {
+                                    m_resources.markLoaded(e->fullPath);
+                                    pushLog(std::format("已热重载贴图「{}」", e->displayName));
+                                }
+                            }
+                        } else if (e->type == vge::ResourceType::Hdri) {
+                            if (ui::smallButton("设为天空盒")) { m_hdriPathInput = e->fullPath.string(); loadHdriSkybox(e->fullPath); }
+                        } else if (e->type == vge::ResourceType::Audio) {
+                            if (ui::smallButton("试听")) m_audio.playSfx2D(e->fullPath, 0.85f);
+                            ui::sameLine();
+                            if (ui::smallButton("BGM")) {
+                                m_bgmPath = e->fullPath;
+                                (void)m_audio.playBgm(m_bgmPath, m_bgmVolume, true);
+                                m_resources.markLoaded(e->fullPath);
+                                pushLog(std::format("正在播放「{}」", e->displayName));
+                            }
+                        } else if (e->type == vge::ResourceType::Scene) {
+                            if (ui::smallButton("载入场景")) { m_sceneFilePath = e->fullPath.string(); loadSavedScene(e->fullPath); }
+                        }
+                    }
+                    ui::endChild();
+                    ui::popId();
+                }
+            }
+            ui::endChild();
+        }
+        ui::endChild();
+    }
+
+    void drawBottomDrawerPanel(const vge::UiRect& r) {
+        namespace ui = vge::ui;
+        if (!ui::beginDockedPane("##VgeBottomDrawer", r.x, r.y, r.w, r.h, false)) {
+            ui::endWindow();
+            return;
+        }
+        if (ui::beginTabBar("##BottomTabs")) {
+            if (ui::beginTabItem("内容浏览器")) {
+                drawContentBrowserCardGrid();
+                ui::endTabItem();
+            }
+            if (ui::beginTabItem("控制台")) {
+                bool showInfo = (m_consoleLevelMask & 1) != 0;
+                bool showWarn = (m_consoleLevelMask & 2) != 0;
+                bool showErr  = (m_consoleLevelMask & 4) != 0;
+                if (ui::checkbox("信息##log", &showInfo)) m_consoleLevelMask = (m_consoleLevelMask & ~1) | (showInfo ? 1 : 0);
+                ui::sameLine();
+                if (ui::checkbox("警告##log", &showWarn)) m_consoleLevelMask = (m_consoleLevelMask & ~2) | (showWarn ? 2 : 0);
+                ui::sameLine();
+                if (ui::checkbox("错误##log", &showErr))  m_consoleLevelMask = (m_consoleLevelMask & ~4) | (showErr  ? 4 : 0);
+                ui::sameLine();
+                ui::setNextItemWidth(180.0f);
+                ui::inputText("##LogSearch", m_consoleSearch);
+                ui::sameLine();
+                if (ui::smallButton("清空日志")) m_consoleLogs.clear();
+
+                if (ui::beginChild("##LogList", 0.0f, -1.0f, true)) {
+                    for (const auto& entry : m_consoleLogs) {
+                        const int bit = (entry.level == ConsoleLogLevel::Info) ? 1
+                                      : (entry.level == ConsoleLogLevel::Warn) ? 2 : 4;
+                        if ((m_consoleLevelMask & bit) == 0) continue;
+                        if (!m_consoleSearch.empty() && entry.message.find(m_consoleSearch) == std::string::npos) continue;
+
+                        if (entry.level == ConsoleLogLevel::Error) {
+                            ui::textColored(1.0f, 0.36f, 0.34f, 1.0f, std::format("[{}] [错误] {}", entry.timestamp, entry.message));
+                        } else if (entry.level == ConsoleLogLevel::Warn) {
+                            ui::textColored(1.0f, 0.78f, 0.24f, 1.0f, std::format("[{}] [警告] {}", entry.timestamp, entry.message));
+                        } else {
+                            ui::textMuted(std::format("[{}] [信息] {}", entry.timestamp, entry.message));
+                        }
+                    }
+                }
+                ui::endChild();
+                ui::endTabItem();
+            }
+            if (ui::beginTabItem("渲染与性能")) {
+                const auto [availW, availH] = ui::getContentRegionAvail();
+                (void)availH;
+                if (ui::beginChild("##ProfLeft", std::min(340.0f, availW * 0.38f), -1.0f, true)) {
+                    const float fps = m_lastDt > 1e-5f ? 1.0f / m_lastDt : 0.0f;
+                    ui::text(std::format("帧率：{:.1f} ({:.2f} ms) | 倍率：{:.2f}x", fps, m_lastDt * 1000.0f, m_combat.worldTimeScale()));
+                    ui::textMuted(context().deviceProperties().deviceName.data());
+                    ui::plotLines("帧耗时", m_frameTimes, 0.0f, 33.3f, 44.0f);
+                    const auto st = allocator().stats();
+                    ui::text(std::format("绘制 {} | 剔除 {} | 火花 {}", m_pbrRenderer->lastDrawnMeshes(), m_pbrRenderer->lastCulledMeshes(), m_vfx.activeParticleCount()));
+                    ui::text(std::format("VMA 显存：{} 次 ({:.2f} MB)", st.allocationCount, static_cast<double>(st.usedBytes) / (1024.0 * 1024.0)));
+                }
+                ui::endChild();
+                ui::sameLine();
+                if (ui::beginChild("##ProfRight", 0.0f, -1.0f, false)) {
+                    const auto& rg = m_pbrRenderer->renderGraph();
+                    ui::textMuted(std::format("RenderGraph Sync2 屏障：{} / 帧（共 {} 个通道）", rg.lastBarrierCount(), rg.passSummaries().size()));
+                    if (ui::beginTable("##RgTable", 4, true, -1.0f)) {
+                        ui::tableSetupColumn("通道名称", 0.0f, true);
+                        ui::tableSetupColumn("读取", 54.0f, false);
+                        ui::tableSetupColumn("写入", 54.0f, false);
+                        ui::tableSetupColumn("屏障", 54.0f, false);
+                        ui::tableHeadersRow();
+                        for (const auto& p : rg.passSummaries()) {
+                            ui::tableNextRow();
+                            ui::tableNextColumn(); ui::text(p.name);
+                            ui::tableNextColumn(); ui::textMuted(std::format("{}", p.readCount));
+                            ui::tableNextColumn(); ui::textMuted(std::format("{}", p.writeCount));
+                            ui::tableNextColumn(); ui::textColored(0.95f, 0.78f, 0.30f, 1.0f, std::format("{}", p.barrierCount));
+                        }
+                        ui::endTable();
+                    }
+                }
+                ui::endChild();
+                ui::endTabItem();
+            }
+            if (ui::beginTabItem("GPU 资源")) {
+                const auto [availW, availH] = ui::getContentRegionAvail();
+                (void)availH;
+                if (ui::beginChild("##GpuMeshPane", availW * 0.5f - 4.0f, -1.0f, false)) {
+                    const auto& meshes = m_assets->meshes();
+                    ui::textMuted(std::format("网格资产（共 {} 项）", meshes.size()));
+                    if (ui::beginTable("##MeshTbl", 3, true, -1.0f)) {
+                        ui::tableSetupColumn("名称", 0.0f, true);
+                        ui::tableSetupColumn("顶点", 70.0f, false);
+                        ui::tableSetupColumn("三角面", 70.0f, false);
+                        ui::tableHeadersRow();
+                        for (const auto& m : meshes) {
+                            ui::tableNextRow();
+                            ui::tableNextColumn(); ui::text(m.name);
+                            ui::tableNextColumn(); ui::textMuted(std::format("{}", m.vertexCount));
+                            ui::tableNextColumn(); ui::textMuted(std::format("{}", m.indexCount / 3));
+                        }
+                        ui::endTable();
+                    }
+                }
+                ui::endChild();
+                ui::sameLine();
+                if (ui::beginChild("##GpuMatPane", 0.0f, -1.0f, false)) {
+                    const auto& mats = m_assets->materials();
+                    ui::textMuted(std::format("材质资产（共 {} 项）", mats.size()));
+                    if (ui::beginTable("##MatTbl", 3, true, -1.0f)) {
+                        ui::tableSetupColumn("名称", 0.0f, true);
+                        ui::tableSetupColumn("金属度", 64.0f, false);
+                        ui::tableSetupColumn("粗糙度", 64.0f, false);
+                        ui::tableHeadersRow();
+                        for (const auto& mat : mats) {
+                            ui::tableNextRow();
+                            ui::tableNextColumn(); ui::text(mat.name);
+                            ui::tableNextColumn(); ui::textMuted(std::format("{:.2f}", mat.params.metallicFactor));
+                            ui::tableNextColumn(); ui::textMuted(std::format("{:.2f}", mat.params.roughnessFactor));
+                        }
+                        ui::endTable();
+                    }
+                }
+                ui::endChild();
+                ui::endTabItem();
+            }
+            ui::endTabBar();
+        }
+        ui::endWindow();
+    }
+
+    void drawStatusBar(const vge::UiRect& r) {
+        namespace ui = vge::ui;
+        if (!ui::beginStatusBar("##VgeStatusBar", r.x, r.y, r.w, r.h)) {
+            ui::endStatusBar();
+            return;
+        }
+        ui::textColored(0.32f, 0.88f, 0.54f, 1.0f, "●");
+        ui::sameLine();
+        ui::textMuted(m_statusMsg.empty() ? "就绪" : m_statusMsg);
+        if (r.w > 860.0f) {
+            const auto st = m_resources.computeStats(m_assets.get());
+            const auto [cx, cz] = m_openWorld.currentChunkCoords();
+            const std::string rightInfo = m_isOpenWorldActive
+                ? std::format("网格 {} | 贴图 {} | 显存 {} | 区块 ({},{}) | F1 纯净游玩",
+                    st.assetMem.meshCount, st.assetMem.textureCount, vge::formatByteSize(st.totalGpuBytes), cx, cz)
+                : std::format("网格 {} | 贴图 {} | 显存 {} | F1 纯净游玩",
+                    st.assetMem.meshCount, st.assetMem.textureCount, vge::formatByteSize(st.totalGpuBytes));
+            ui::sameLine(std::max(360.0f, r.w - 380.0f));
+            ui::textMuted(rightInfo);
+        }
+        ui::endStatusBar();
     }
 
     std::filesystem::path m_shaderDir;
@@ -1962,6 +3214,12 @@ private:
     std::unique_ptr<vge::ImGuiLayer> m_imgui;
 
     vge::JobSystem m_jobs;
+    vge::ResourceManager m_resources;
+    std::string m_resSearchInput;
+    std::string m_resAddRootInput;
+    int m_resTypeFilter = 0;
+    bool m_resLoadedOnly = false;
+    float m_hotReloadCheckTimer = 0.0f;
     vge::AudioEngine m_audio;
     vge::PhysicsWorld m_physics;
     vge::CollisionWorld m_collision{4.0f};
@@ -2010,7 +3268,7 @@ private:
     vge::Vec3 m_worldAppliedOffset{};
     bool m_hasWorldOffset = false, m_appendWorldMode = false, m_nearShrine = false;
     float m_customGroundY = 0.0f;
-    std::string m_worldName = "Black Wind Temple";
+    std::string m_worldName = "黑风山观音禅院";
     std::string m_currentWorldKind = "blackwind_temple";
     std::string m_currentWorldPath, m_currentCharPath;
     std::string m_sceneFilePath = "blackwind_scene.vgescene";
@@ -2021,7 +3279,7 @@ private:
     std::filesystem::path m_sfxWhooshLight, m_sfxWhooshHeavy, m_sfxHitLight, m_sfxHitHeavy, m_sfxParry, m_sfxDodge;
     std::filesystem::path m_sfxImmobilize, m_sfxRockSolid, m_sfxCloudStep, m_sfxGourdHeal, m_sfxPerfDodge;
     float m_bgmVolume = 0.24f, m_footstepTimer = 0.0f;
-    std::string m_currentZoneName = "Black Wind Temple [黑风山]", m_discoveryBanner;
+    std::string m_currentZoneName = "黑风山观音禅院", m_discoveryBanner;
     float m_discoveryBannerAlpha = 0.0f;
 
     CameraMode m_cameraMode = CameraMode::WowPlayCharacter;
@@ -2039,8 +3297,27 @@ private:
 
     bool m_prevSpaceDown = false, m_prevLightDown = false, m_prevHeavyDown = false, m_prevDodgeDown = false;
     bool m_prevGDown = false, m_prevTabDown = false, m_prevZDown = false, m_prevHDown = false;
-    bool m_prevF1Down = false, m_prevF2Down = false;
+    bool m_prevMDown = false, m_prevVDown = false;
+    bool m_prevF1Down = false, m_prevF2Down = false, m_prevFDown = false;
+    bool m_showHierarchy = true, m_showInspector = true, m_showBottomDrawer = true;
+    bool m_editorPaused = false, m_stepOneFrame = false;
+    float m_hierarchyWidth = 256.0f, m_inspectorWidth = 332.0f, m_bottomDrawerHeight = 216.0f;
+    int m_hierarchyFilter = 0, m_consoleLevelMask = 7;
+    std::string m_hierarchySearch, m_consoleSearch;
+    std::deque<ConsoleLogEntry> m_consoleLogs;
+    std::vector<vge::Entity> m_editorLightEntities;
+    std::uint32_t m_editorLightCounter = 0;
     std::array<bool, 6> m_prevKey{};
+
+    vge::TraversalController m_traversal;
+    vge::OpenWorldStreamer m_openWorld;
+    bool m_isOpenWorldActive = false;
+    std::vector<vge::WaterVolumeDef> m_waterVolumes;
+    std::vector<vge::InteriorZoneDef> m_interiorZones;
+    std::vector<vge::PhysicsBodyId> m_openWorldStaticBodies;
+    vge::MountVisualRig m_mountRig{};
+    vge::TraversalMode m_spawnedMountKind = vge::TraversalMode::OnFoot;
+    float m_traversalVfxTimer = 0.0f;
 
     std::string m_worldPathInput, m_charPathInput, m_skinPathInput, m_statusMsg;
     bool m_autoLocomotionAnim = true;

@@ -25,10 +25,11 @@ layout(set = 0, binding = 0) uniform SceneUBO {
     vec4 fogColorDensity;
     vec4 fogHeightParams;
     vec4 params;
-    PointLight pointLights[8];
+    PointLight pointLights[16];
     vec4 skyboxParams;
     vec4 giParams;
     vec4 shCoeffs[9];
+    vec4 envStateParams;
 } scene;
 
 layout(set = 1, binding = 0) uniform sampler2D depthTex;
@@ -68,12 +69,17 @@ void main() {
     }
 
     float centerDepth = texture(depthTex, inUV).r;
-    if (centerDepth >= 0.9999) {
+    if (centerDepth >= 0.99998) {
         outAoContact = vec2(1.0, 1.0);
         return;
     }
 
     vec3 P = reconstructViewPos(inUV, centerDepth);
+    float viewDist = max(0.1, -P.z);
+    if (viewDist > 82.0) {
+        outAoContact = vec2(1.0, 1.0);
+        return;
+    }
     vec2 texel = 1.0 / vec2(textureSize(depthTex, 0));
 
     // Reconstruct crisp view-space normal from nearest depth neighbor differences
@@ -100,8 +106,9 @@ void main() {
     vec3 B = cross(N, T);
     mat3 TBN = mat3(T, B, N);
 
-    // 1. 16-tap Rotated Hemisphere GTAO
+    // 1. 16-tap Rotated Hemisphere GTAO with distance-scaled bias & smooth far fade
     float rad = max(0.08, pc.radius);
+    float dynBias = pc.bias + viewDist * 0.0065;
     float occlusion = 0.0;
     for (int i = 0; i < 16; ++i) {
         vec3 sampleDir = TBN * KERNEL[i];
@@ -114,15 +121,18 @@ void main() {
         float sampleDepth = texture(depthTex, suv).r;
         vec3 geomPos = reconstructViewPos(suv, sampleDepth);
         float rangeCheck = smoothstep(0.0, 1.0, rad / max(abs(P.z - geomPos.z), 0.001));
-        occlusion += (geomPos.z >= samplePos.z + pc.bias ? 1.0 : 0.0) * rangeCheck;
+        occlusion += (geomPos.z >= samplePos.z + dynBias ? 1.0 : 0.0) * rangeCheck;
     }
     float ao = clamp(1.0 - (occlusion / 16.0) * pc.intensity * 0.92, 0.18, 1.0);
+    ao = mix(ao, 1.0, smoothstep(42.0, 78.0, viewDist));
 
-    // 2. 8-step Screen-Space Sun Contact Shadow (grounds boots, armor plates & temple stairs like UE5!)
+    // 2. 8-step Screen-Space Sun Contact Shadow (guarded to near/mid field to avoid depth-quantization stripes!)
     float contact = 1.0;
     vec3 viewSunDir = normalize(mat3(scene.view) * normalize(scene.sunDirection.xyz));
-    if (dot(N, viewSunDir) > 0.04) {
+    if (viewDist < 38.0 && dot(N, viewSunDir) > 0.05) {
         float marchLen = 0.65;
+        float minDz = 0.035 + viewDist * 0.0045;
+        float maxDz = 0.28 + viewDist * 0.015;
         float jitter = interleavedGradientNoise(gl_FragCoord.xy + vec2(17.3, 9.1));
         for (int s = 1; s <= 8; ++s) {
             float t = (float(s) - 0.35 + jitter * 0.35) / 8.0;
@@ -135,11 +145,12 @@ void main() {
             float sd = texture(depthTex, suv).r;
             vec3 gPos = reconstructViewPos(suv, sd);
             float dz = gPos.z - rayPos.z;
-            if (dz > 0.03 && dz < 0.28) {
+            if (dz > minDz && dz < maxDz) {
                 contact = mix(0.35, 1.0, t * 0.65);
                 break;
             }
         }
+        contact = mix(contact, 1.0, smoothstep(20.0, 36.0, viewDist));
     }
 
     outAoContact = vec2(ao, contact);

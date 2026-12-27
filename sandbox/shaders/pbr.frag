@@ -29,10 +29,11 @@ layout(set = 0, binding = 0) uniform SceneUBO {
     vec4 fogColorDensity;     // rgb = fogColor, w = fogDensity
     vec4 fogHeightParams;     // x = baseHeight, y = heightFalloff, z = mieScatter, w = godRayWeight
     vec4 params;              // x = pointLightCount, y = enableShadows, z = iblStrength, w = exposure
-    PointLight pointLights[8];
+    PointLight pointLights[16];
     vec4 skyboxParams;        // x = skyboxRotRad, y = skyboxExposure, z = useCubemap (0/1), w = giStrength
     vec4 giParams;            // x = ssgiIntensity, y = ssgiRadius, z = skyVisibility, w = multiBounceStrength
     vec4 shCoeffs[9];         // L2 Spherical Harmonics diffuse irradiance (rgb in .xyz)
+    vec4 envStateParams;      // x = underwaterFactor, y = waterSurfaceY, z = interiorBlend, w = interiorSunScale
 } scene;
 
 layout(set = 0, binding = 1) uniform sampler2D shadowAtlas;
@@ -143,8 +144,9 @@ vec3 evaluateLight(
 }
 
 float sampleCascade(int cascadeIdx, vec3 worldPos, vec3 N, vec3 L) {
-    // Normal-Offset World-Space Bias eliminates self-shadow acne with minimal Peter-Panning!
-    float normalOffset = (cascadeIdx == 0) ? 0.032 : ((cascadeIdx == 1) ? 0.085 : 0.22);
+    // Normal-Offset World-Space Bias scaled by cascade radius eliminates shadow acne on distant terrain!
+    float rScale = max(1.0, scene.cascadeSplits.x / 16.0);
+    float normalOffset = ((cascadeIdx == 0) ? 0.038 : ((cascadeIdx == 1) ? 0.115 : 0.36)) * rScale;
     float ndl = max(dot(N, L), 0.0);
     vec3 offsetWorld = worldPos + N * (normalOffset * (1.0 - ndl * 0.65));
 
@@ -172,7 +174,7 @@ float sampleCascade(int cascadeIdx, vec3 worldPos, vec3 N, vec3 L) {
         uvMin = vec2(0.5, 0.5);
         uvScale = vec2(0.25, 0.5);
         spreadTexels = 1.6;
-        biasScale = 2.4;
+        biasScale = 3.2;
     }
 
     vec2 atlasUv = uvMin + localUv * uvScale;
@@ -225,6 +227,8 @@ float computeCascadedShadow(vec3 worldPos, float viewDepth, vec3 N, vec3 L) {
             s = mix(s, sNext, blend);
         }
     }
+    // Smoothly fade Cascade 2 out near its far boundary (no hard cutoff stripe)
+    s = mix(s, 1.0, smoothstep(scene.cascadeSplits.z * 0.80, scene.cascadeSplits.z, viewDepth));
     return s;
 }
 
@@ -320,13 +324,14 @@ void main() {
 
     vec3 Lo = vec3(0.0);
 
-    // 1. Directional Sun Light + 3-Cascade Poisson PCF Shadow Atlas
-    vec3 sunRadiance = scene.sunColorIntensity.rgb * scene.sunColorIntensity.w;
+    // 1. Directional Sun Light + 3-Cascade Poisson PCF Shadow Atlas (dimmed seamlessly inside interiors!)
+    float sunDim = clamp(scene.envStateParams.w, 0.02, 1.0);
+    vec3 sunRadiance = scene.sunColorIntensity.rgb * scene.sunColorIntensity.w * sunDim;
     float shadow = computeCascadedShadow(inWorldPos, inViewDepth, N, sunL);
     Lo += evaluateLight(N, V, sunL, sunRadiance, albedo, metallic, roughness, F0) * shadow;
 
-    // 2. Dynamic Point Lights (Temple Braziers, Shrine Aura, Combat Impact Flashes)
-    int lightCount = int(scene.params.x + 0.5);
+    // 2. Dynamic Point Lights (16 closest: Braziers, Castle Torches, Cave Crystals, Dungeon Relics, VFX)
+    int lightCount = min(16, int(scene.params.x + 0.5));
     for (int i = 0; i < lightCount; ++i) {
         vec3 toLight = scene.pointLights[i].positionRange.xyz - inWorldPos;
         float dist = length(toLight);
@@ -366,7 +371,8 @@ void main() {
 
     vec3 F = fresnelSchlickRoughness(ndv, F0, roughness);
     vec3 kD = (vec3(1.0) - F) * (1.0 - metallic);
-    float iblMul = scene.cameraPos.w * mat.aoStrength * max(0.0, scene.params.z) * max(0.0, scene.skyboxParams.w);
+    float interiorSkyScale = mix(1.0, 0.28, clamp(scene.envStateParams.z, 0.0, 1.0));
+    float iblMul = scene.cameraPos.w * mat.aoStrength * max(0.0, scene.params.z) * max(0.0, scene.skyboxParams.w) * interiorSkyScale;
     vec3 ambient = (kD * albedo * (envDiffuse * skyVis + bounceGI) + splitSumF * envSpec) * iblMul;
 
     if (mat.clearcoatFactor > 1e-4) {
@@ -384,6 +390,20 @@ void main() {
     vec3 rimCol = mix(scene.skyHorizonColor.rgb, scene.sunColorIntensity.rgb, 0.58) * rimFresnel * mat.rimStrength * sunRimMask * (0.28 + 0.72 * shadow);
 
     vec3 color = ambient + Lo + rimCol + mat.emissiveFactor.rgb;
+
+    // 4b. Underwater Caustics & Turquoise Absorption on submerged terrain & sunken ruins
+    if (scene.envStateParams.y > -500.0 && inWorldPos.y < scene.envStateParams.y) {
+        float subDepth = scene.envStateParams.y - inWorldPos.y;
+        float t = scene.skyHorizonColor.w;
+        float c1 = sin(inWorldPos.x * 1.15 + t * 1.8) * cos(inWorldPos.z * 1.05 - t * 1.4);
+        float c2 = sin((inWorldPos.x + inWorldPos.z) * 0.85 - t * 1.5);
+        float caustic = pow(clamp(0.5 + 0.5 * (c1 + c2) * 0.5, 0.0, 1.0), 4.0);
+        float upFace = max(N.y, 0.0);
+        float depthFade = exp(-subDepth * 0.085);
+        color += albedo * vec3(0.28, 0.96, 0.92) * caustic * upFace * depthFade * 0.65;
+        vec3 uwTint = vec3(0.03, 0.24, 0.30);
+        color = mix(color, uwTint, clamp(1.0 - exp(-subDepth * 0.065), 0.0, 0.68));
+    }
 
     // 5. Exponential Height Fog + Golden Mie Sun In-Scattering (Black Myth: Wukong valley mist!)
     if (scene.fogColorDensity.w > 1e-6) {

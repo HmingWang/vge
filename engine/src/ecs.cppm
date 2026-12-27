@@ -43,6 +43,7 @@ struct MeshRendererComponent {
     Entity skeletonEntity = kNullEntity; // Entity owning AnimatorComponent (for skinned meshes)
     bool castShadow = true;
     bool visible = true;
+    bool isWater = false;
 };
 
 struct AnimatorComponent {

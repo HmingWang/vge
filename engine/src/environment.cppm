@@ -440,7 +440,7 @@ inline SkyboxBakeData bakeProceduralSkybox(const SkyboxBakeParams& params) {
 
     switch (params.preset) {
         case SkyboxPreset::BlackWindDusk:
-            name = "Black Wind Dusk (晚霞群峰)";
+            name = "黑风晚霞群峰";
             zenith = {0.06f, 0.12f, 0.27f};
             horizon = {0.82f, 0.43f, 0.22f};
             fog = {0.42f, 0.30f, 0.24f};
@@ -453,7 +453,7 @@ inline SkyboxBakeData bakeProceduralSkybox(const SkyboxBakeParams& params) {
             starStrength = 0.45f;
             break;
         case SkyboxPreset::GoldenDawn:
-            name = "Golden Dawn (云海破晓)";
+            name = "云海破晓";
             zenith = {0.14f, 0.33f, 0.68f};
             horizon = {0.96f, 0.74f, 0.54f};
             fog = {0.66f, 0.64f, 0.70f};
@@ -466,7 +466,7 @@ inline SkyboxBakeData bakeProceduralSkybox(const SkyboxBakeParams& params) {
             starStrength = 0.0f;
             break;
         case SkyboxPreset::BloodMoonNight:
-            name = "Blood Moon Night (血月星空)";
+            name = "血月星空";
             zenith = {0.015f, 0.018f, 0.048f};
             horizon = {0.38f, 0.06f, 0.08f};
             fog = {0.16f, 0.045f, 0.06f};
@@ -481,7 +481,7 @@ inline SkyboxBakeData bakeProceduralSkybox(const SkyboxBakeParams& params) {
             break;
         case SkyboxPreset::JadeMountainMist:
         default:
-            name = "Jade Mountain Mist (水墨青岚)";
+            name = "水墨青岚";
             zenith = {0.08f, 0.22f, 0.28f};
             horizon = {0.48f, 0.68f, 0.64f};
             fog = {0.38f, 0.52f, 0.50f};

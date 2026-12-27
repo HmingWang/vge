@@ -140,6 +140,17 @@ struct GltfAsset {
     std::vector<GltfNodeSpawn> nodes;
 };
 
+struct AssetMemorySnapshot {
+    std::size_t meshCount = 0;
+    std::size_t textureCount = 0;
+    std::size_t materialCount = 0;
+    std::size_t skeletonCount = 0;
+    std::uint64_t meshBytes = 0;
+    std::uint64_t textureBytes = 0;
+    std::uint64_t materialBytes = 0;
+    std::size_t cachedTexturePaths = 0;
+};
+
 class AssetManager {
 public:
     explicit AssetManager(const Allocator& allocator)
@@ -187,6 +198,105 @@ public:
     std::size_t textureCount() const noexcept { return m_textures.size(); }
     std::size_t materialCount() const noexcept { return m_materials.size(); }
     std::size_t skeletonCount() const noexcept { return m_skeletons.size(); }
+
+    const std::vector<Mesh>& meshes() const noexcept { return m_meshes; }
+    const std::vector<PBRMaterial>& materials() const noexcept { return m_materials; }
+    const std::vector<Image>& textures() const noexcept { return m_textures; }
+
+    AssetMemorySnapshot memorySnapshot() const noexcept {
+        AssetMemorySnapshot snap{};
+        snap.meshCount = m_meshes.size();
+        snap.textureCount = m_textures.size();
+        snap.materialCount = m_materials.size();
+        snap.skeletonCount = m_skeletons.size();
+        snap.cachedTexturePaths = m_textureCache.size();
+        for (const auto& m : m_meshes) {
+            snap.meshBytes += static_cast<std::uint64_t>(m.vertexCount) * sizeof(PBRVertex)
+                            + static_cast<std::uint64_t>(m.indexCount) * sizeof(std::uint32_t);
+        }
+        for (const auto& tex : m_textures) {
+            const auto ext = tex.extent();
+            const std::uint64_t base = static_cast<std::uint64_t>(ext.width) * ext.height * 4ull;
+            snap.textureBytes += (tex.mipLevels() > 1u) ? (base * 4ull / 3ull) : base;
+        }
+        snap.materialBytes = static_cast<std::uint64_t>(m_materials.size()) * sizeof(PBRMaterialParams);
+        return snap;
+    }
+
+    bool reloadCachedTexture(const std::filesystem::path& path) {
+        std::error_code ec;
+        if (!std::filesystem::exists(path, ec) || ec) return false;
+
+        std::string ext = path.extension().string();
+        std::ranges::transform(ext, ext.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+
+        bool reloadedAny = false;
+        for (int srgbFlag = 0; srgbFlag <= 1; ++srgbFlag) {
+            const bool srgb = (srgbFlag != 0);
+            const std::string key = std::format("{}|{}", path.string(), srgb ? 1 : 0);
+            auto it = m_textureCache.find(key);
+            if (it == m_textureCache.end()) continue;
+            const TextureId texId = it->second;
+            if (texId >= m_textures.size()) continue;
+
+            Image newImg;
+            if (ext == ".blp") {
+                const BlpImage blp = loadBlp2File(path);
+                newImg = Image::createTexture2D(
+                    *m_allocator,
+                    blp.width,
+                    blp.height,
+                    blp.rgba,
+                    srgb ? vk::Format::eR8G8B8A8Srgb : vk::Format::eR8G8B8A8Unorm
+                );
+            } else {
+                int width = 0, height = 0, channels = 0;
+                stbi_uc* pixels = stbi_load(path.c_str(), &width, &height, &channels, STBI_rgb_alpha);
+                if (!pixels) continue;
+                const auto byteCount = static_cast<std::size_t>(width) * static_cast<std::size_t>(height) * 4;
+                newImg = Image::createTexture2D(
+                    *m_allocator,
+                    static_cast<std::uint32_t>(width),
+                    static_cast<std::uint32_t>(height),
+                    std::span<const std::uint8_t>(pixels, byteCount),
+                    srgb ? vk::Format::eR8G8B8A8Srgb : vk::Format::eR8G8B8A8Unorm
+                );
+                stbi_image_free(pixels);
+            }
+
+            m_ctx->waitIdle();
+            m_textures[texId] = std::move(newImg);
+
+            for (auto& mat : m_materials) {
+                if (mat.albedoTex == texId || mat.normalTex == texId || mat.metallicRoughnessTex == texId) {
+                    DescriptorWriter{}
+                        .writeImage(1, m_textures.at(mat.albedoTex), m_defaultSampler)
+                        .writeImage(2, m_textures.at(mat.normalTex), m_defaultSampler)
+                        .writeImage(3, m_textures.at(mat.metallicRoughnessTex), m_defaultSampler)
+                        .update(*m_ctx, *mat.descriptorSet);
+                }
+            }
+            reloadedAny = true;
+        }
+        return reloadedAny;
+    }
+
+    std::size_t evictMissingTextureCacheEntries() {
+        std::size_t removed = 0;
+        std::error_code ec;
+        for (auto it = m_textureCache.begin(); it != m_textureCache.end(); ) {
+            const auto sep = it->first.rfind('|');
+            const std::string rawPath = (sep != std::string::npos) ? it->first.substr(0, sep) : it->first;
+            ec.clear();
+            if (!std::filesystem::exists(rawPath, ec) || ec) {
+                it = m_textureCache.erase(it);
+                ++removed;
+            } else {
+                ++it;
+            }
+        }
+        return removed;
+    }
 
     SkeletonId registerSkeleton(Skeleton skel) {
         const SkeletonId id = static_cast<SkeletonId>(m_skeletons.size());
@@ -619,6 +729,58 @@ public:
             const int ty = iy % 64;
             const float groove = (tx < 2 || ty < 2 || tx > 62 || ty > 62) ? -0.45f : 0.0f;
             return coarse + mid + fine + groove;
+        };
+        std::vector<std::uint8_t> pixels(static_cast<std::size_t>(size) * size * 4);
+        for (std::uint32_t y = 0; y < size; ++y) {
+            for (std::uint32_t x = 0; x < size; ++x) {
+                const float hL = heightAt(static_cast<int>(x) - 1, static_cast<int>(y));
+                const float hR = heightAt(static_cast<int>(x) + 1, static_cast<int>(y));
+                const float hD = heightAt(static_cast<int>(x), static_cast<int>(y) - 1);
+                const float hU = heightAt(static_cast<int>(x), static_cast<int>(y) + 1);
+                const Vec3 n = normalize({(hL - hR) * strength, (hD - hU) * strength, 1.0f});
+                const std::size_t off = (static_cast<std::size_t>(y) * size + x) * 4;
+                pixels[off + 0] = static_cast<std::uint8_t>(std::clamp((n.x * 0.5f + 0.5f) * 255.0f, 0.0f, 255.0f));
+                pixels[off + 1] = static_cast<std::uint8_t>(std::clamp((n.y * 0.5f + 0.5f) * 255.0f, 0.0f, 255.0f));
+                pixels[off + 2] = static_cast<std::uint8_t>(std::clamp((n.z * 0.5f + 0.5f) * 255.0f, 0.0f, 255.0f));
+                pixels[off + 3] = 255;
+            }
+        }
+        return registerTexture(Image::createTexture2D(*m_allocator, size, size, pixels, vk::Format::eR8G8B8A8Unorm));
+    }
+
+    // Smooth organic tileable terrain normal map (no square mortar grooves or blocky quantization!)
+    TextureId createTerrainNormalTexture(std::uint32_t size = 256, std::uint32_t seed = 812u, float strength = 1.5f) {
+        auto hash2 = [&](int x, int y) noexcept -> float {
+            std::uint32_t n = static_cast<std::uint32_t>(x) * 374761393u
+                            + static_cast<std::uint32_t>(y) * 668265263u
+                            + seed * 1442695041u;
+            n = (n ^ (n >> 13u)) * 1274126177u;
+            n = n ^ (n >> 16u);
+            return static_cast<float>(n & 0xFFFFu) / 65535.0f;
+        };
+        auto tileNoise = [&](float u, float v, int period) noexcept -> float {
+            const float fx = u * static_cast<float>(period);
+            const float fy = v * static_cast<float>(period);
+            const int x0 = static_cast<int>(std::floor(fx));
+            const int y0 = static_cast<int>(std::floor(fy));
+            const float tx = fx - static_cast<float>(x0);
+            const float ty = fy - static_cast<float>(y0);
+            const float sx = tx * tx * (3.0f - 2.0f * tx);
+            const float sy = ty * ty * (3.0f - 2.0f * ty);
+            const int ix0 = ((x0 % period) + period) % period;
+            const int ix1 = (ix0 + 1) % period;
+            const int iy0 = ((y0 % period) + period) % period;
+            const int iy1 = (iy0 + 1) % period;
+            const float a = hash2(ix0, iy0);
+            const float b = hash2(ix1, iy0);
+            const float c = hash2(ix0, iy1);
+            const float d = hash2(ix1, iy1);
+            return (a + (b - a) * sx) + ((c - a) + (a - b - c + d) * sx) * sy;
+        };
+        auto heightAt = [&](int x, int y) noexcept -> float {
+            const float u = static_cast<float>(((x % static_cast<int>(size)) + static_cast<int>(size)) % static_cast<int>(size)) / static_cast<float>(size);
+            const float v = static_cast<float>(((y % static_cast<int>(size)) + static_cast<int>(size)) % static_cast<int>(size)) / static_cast<float>(size);
+            return tileNoise(u, v, 4) * 0.55f + tileNoise(u, v, 8) * 0.30f + tileNoise(u, v, 16) * 0.15f;
         };
         std::vector<std::uint8_t> pixels(static_cast<std::size_t>(size) * size * 4);
         for (std::uint32_t y = 0; y < size; ++y) {

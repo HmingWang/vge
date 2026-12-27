@@ -25,10 +25,11 @@ layout(set = 0, binding = 0) uniform SceneUBO {
     vec4 fogColorDensity;
     vec4 fogHeightParams;
     vec4 params;
-    PointLight pointLights[8];
+    PointLight pointLights[16];
     vec4 skyboxParams;
     vec4 giParams;
     vec4 shCoeffs[9];
+    vec4 envStateParams;
 } scene;
 
 layout(location = 0) out vec4 fragColor;

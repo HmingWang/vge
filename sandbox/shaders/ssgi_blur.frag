@@ -8,7 +8,7 @@ layout(set = 0, binding = 1) uniform sampler2D depthTex;
 
 void main() {
     float centerD = texture(depthTex, inUV).r;
-    if (centerD >= 0.9999) {
+    if (centerD >= 0.99998) {
         outSsgi = vec4(0.0);
         return;
     }
@@ -22,7 +22,8 @@ void main() {
             vec2 suv = clamp(inUV + vec2(float(x), float(y)) * texel * 1.5, vec2(0.001), vec2(0.999));
             float d = texture(depthTex, suv).r;
             float spatialW = exp(-float(x * x + y * y) * 0.22);
-            float depthW = exp(-abs(d - centerD) * 450.0);
+            float relDiff = abs(d - centerD) / max(1e-5, 1.0 - centerD);
+            float depthW = exp(-relDiff * 6.5);
             float w = spatialW * depthW;
             sum += texture(ssgiRawTex, suv) * w;
             totalW += w;

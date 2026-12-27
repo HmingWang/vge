@@ -90,6 +90,12 @@ inline void transitionImageLayout(
     cmd.pipelineBarrier2(depInfo);
 }
 
+inline std::uint32_t computeMipLevels(std::uint32_t width, std::uint32_t height) noexcept {
+    const std::uint32_t maxDim = std::max(width, height);
+    if (maxDim <= 1) return 1u;
+    return static_cast<std::uint32_t>(std::floor(std::log2(static_cast<double>(maxDim)))) + 1u;
+}
+
 struct ImageConfig {
     vk::Extent3D extent{1, 1, 1};
     vk::Format format = vk::Format::eR8G8B8A8Srgb;
@@ -237,12 +243,97 @@ public:
             throw std::invalid_argument("Image::createTexture2D pixel buffer is smaller than width * height * 4");
         }
 
-        Buffer staging = Buffer::createStaging(allocator, rgbaPixels.data(), expectedBytes);
+        const std::uint32_t mipLevels = computeMipLevels(width, height);
+        const bool isSrgb = (format == vk::Format::eR8G8B8A8Srgb);
+
+        // Generate complete CPU 2x2 box-filtered mip chain (sRGB-correct for albedo, linear for normal/MR)
+        std::vector<std::uint8_t> allMips;
+        allMips.reserve(expectedBytes + (expectedBytes >> 1));
+        allMips.insert(allMips.end(), rgbaPixels.begin(), rgbaPixels.begin() + static_cast<std::ptrdiff_t>(expectedBytes));
+
+        std::vector<vk::BufferImageCopy> regions;
+        regions.reserve(mipLevels);
+        regions.push_back(vk::BufferImageCopy{
+            .bufferOffset = 0,
+            .bufferRowLength = 0,
+            .bufferImageHeight = 0,
+            .imageSubresource = vk::ImageSubresourceLayers{
+                .aspectMask = vk::ImageAspectFlagBits::eColor,
+                .mipLevel = 0,
+                .baseArrayLayer = 0,
+                .layerCount = 1,
+            },
+            .imageOffset = {0, 0, 0},
+            .imageExtent = {width, height, 1},
+        });
+
+        std::uint32_t prevW = width, prevH = height;
+        std::size_t prevOffset = 0;
+        for (std::uint32_t mip = 1; mip < mipLevels; ++mip) {
+            const std::uint32_t mipW = std::max(1u, prevW >> 1);
+            const std::uint32_t mipH = std::max(1u, prevH >> 1);
+            const std::size_t dstOffset = allMips.size();
+            allMips.resize(dstOffset + static_cast<std::size_t>(mipW) * mipH * 4);
+
+            for (std::uint32_t y = 0; y < mipH; ++y) {
+                const std::uint32_t sy0 = std::min(prevH - 1u, y * 2u);
+                const std::uint32_t sy1 = std::min(prevH - 1u, sy0 + 1u);
+                for (std::uint32_t x = 0; x < mipW; ++x) {
+                    const std::uint32_t sx0 = std::min(prevW - 1u, x * 2u);
+                    const std::uint32_t sx1 = std::min(prevW - 1u, sx0 + 1u);
+
+                    const std::size_t p00 = prevOffset + (static_cast<std::size_t>(sy0) * prevW + sx0) * 4;
+                    const std::size_t p10 = prevOffset + (static_cast<std::size_t>(sy0) * prevW + sx1) * 4;
+                    const std::size_t p01 = prevOffset + (static_cast<std::size_t>(sy1) * prevW + sx0) * 4;
+                    const std::size_t p11 = prevOffset + (static_cast<std::size_t>(sy1) * prevW + sx1) * 4;
+                    const std::size_t dst = dstOffset + (static_cast<std::size_t>(y) * mipW + x) * 4;
+
+                    if (isSrgb) {
+                        for (int c = 0; c < 3; ++c) {
+                            const float s0 = std::pow(allMips[p00 + c] / 255.0f, 2.2f);
+                            const float s1 = std::pow(allMips[p10 + c] / 255.0f, 2.2f);
+                            const float s2 = std::pow(allMips[p01 + c] / 255.0f, 2.2f);
+                            const float s3 = std::pow(allMips[p11 + c] / 255.0f, 2.2f);
+                            const float avg = std::pow(std::clamp((s0 + s1 + s2 + s3) * 0.25f, 0.0f, 1.0f), 1.0f / 2.2f);
+                            allMips[dst + c] = static_cast<std::uint8_t>(std::clamp(avg * 255.0f + 0.5f, 0.0f, 255.0f));
+                        }
+                        const std::uint32_t aSum = allMips[p00 + 3] + allMips[p10 + 3] + allMips[p01 + 3] + allMips[p11 + 3];
+                        allMips[dst + 3] = static_cast<std::uint8_t>((aSum + 2u) >> 2);
+                    } else {
+                        for (int c = 0; c < 4; ++c) {
+                            const std::uint32_t sum = allMips[p00 + c] + allMips[p10 + c] + allMips[p01 + c] + allMips[p11 + c];
+                            allMips[dst + c] = static_cast<std::uint8_t>((sum + 2u) >> 2);
+                        }
+                    }
+                }
+            }
+
+            regions.push_back(vk::BufferImageCopy{
+                .bufferOffset = static_cast<vk::DeviceSize>(dstOffset),
+                .bufferRowLength = 0,
+                .bufferImageHeight = 0,
+                .imageSubresource = vk::ImageSubresourceLayers{
+                    .aspectMask = vk::ImageAspectFlagBits::eColor,
+                    .mipLevel = mip,
+                    .baseArrayLayer = 0,
+                    .layerCount = 1,
+                },
+                .imageOffset = {0, 0, 0},
+                .imageExtent = {mipW, mipH, 1},
+            });
+
+            prevOffset = dstOffset;
+            prevW = mipW;
+            prevH = mipH;
+        }
+
+        Buffer staging = Buffer::createStaging(allocator, allMips.data(), static_cast<vk::DeviceSize>(allMips.size()));
         Image tex(allocator, ImageConfig{
             .extent = {width, height, 1},
             .format = format,
             .usage = vk::ImageUsageFlagBits::eTransferDst | vk::ImageUsageFlagBits::eSampled,
             .aspect = vk::ImageAspectFlagBits::eColor,
+            .mipLevels = mipLevels,
         });
 
         allocator.context().immediateSubmit([&](const vk::raii::CommandBuffer& cmd) {
@@ -250,29 +341,22 @@ public:
                 cmd,
                 tex.handle(),
                 vk::ImageLayout::eUndefined,
-                vk::ImageLayout::eTransferDstOptimal
+                vk::ImageLayout::eTransferDstOptimal,
+                vk::ImageAspectFlagBits::eColor,
+                mipLevels,
+                1
             );
 
-            vk::BufferImageCopy region{
-                .bufferOffset = 0,
-                .bufferRowLength = 0,
-                .bufferImageHeight = 0,
-                .imageSubresource = vk::ImageSubresourceLayers{
-                    .aspectMask = vk::ImageAspectFlagBits::eColor,
-                    .mipLevel = 0,
-                    .baseArrayLayer = 0,
-                    .layerCount = 1,
-                },
-                .imageOffset = {0, 0, 0},
-                .imageExtent = {width, height, 1},
-            };
-            cmd.copyBufferToImage(staging.handle(), tex.handle(), vk::ImageLayout::eTransferDstOptimal, region);
+            cmd.copyBufferToImage(staging.handle(), tex.handle(), vk::ImageLayout::eTransferDstOptimal, regions);
 
             transitionImageLayout(
                 cmd,
                 tex.handle(),
                 vk::ImageLayout::eTransferDstOptimal,
-                vk::ImageLayout::eShaderReadOnlyOptimal
+                vk::ImageLayout::eShaderReadOnlyOptimal,
+                vk::ImageAspectFlagBits::eColor,
+                mipLevels,
+                1
             );
         });
 

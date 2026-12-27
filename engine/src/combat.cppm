@@ -14,11 +14,11 @@ enum class WuxiaStance : std::uint8_t {
 
 inline const char* stanceName(WuxiaStance s) noexcept {
     switch (s) {
-        case WuxiaStance::Smash:  return "SMASH [劈棍]";
-        case WuxiaStance::Pillar: return "PILLAR [立棍]";
-        case WuxiaStance::Thrust: return "THRUST [戳棍]";
+        case WuxiaStance::Smash:  return "劈棍势";
+        case WuxiaStance::Pillar: return "立棍势";
+        case WuxiaStance::Thrust: return "戳棍势";
     }
-    return "SMASH [劈棍]";
+    return "劈棍势";
 }
 
 enum class CombatState : std::uint8_t {
@@ -219,23 +219,23 @@ inline const AttackMoveDef* moveDefForState(CombatState s, WuxiaStance stance = 
 
 inline const char* combatStateName(CombatState s) noexcept {
     switch (s) {
-        case CombatState::Idle:         return "Idle";
-        case CombatState::Move:         return "Move";
-        case CombatState::AttackLight1: return "Light 1";
-        case CombatState::AttackLight2: return "Light 2";
-        case CombatState::AttackLight3: return "Whirl 3";
-        case CombatState::AttackLight4: return "Spin 4";
-        case CombatState::AttackLight5: return "Finisher 5";
-        case CombatState::AttackHeavy:  return "Focus Heavy";
-        case CombatState::Dodge:        return "Dodge (I-Frame)";
-        case CombatState::Block:        return "Guard / Parry";
-        case CombatState::ParrySuccess: return "PERFECT PARRY!";
-        case CombatState::RockSolid:    return "ROCK SOLID [铜头铁臂]";
-        case CombatState::HitStun:      return "HitStun";
-        case CombatState::Staggered:    return "Staggered";
-        case CombatState::Dead:         return "Defeated";
+        case CombatState::Idle:         return "待机";
+        case CombatState::Move:         return "移动";
+        case CombatState::AttackLight1: return "轻击 · 一式";
+        case CombatState::AttackLight2: return "轻击 · 二式";
+        case CombatState::AttackLight3: return "轻击 · 旋风";
+        case CombatState::AttackLight4: return "轻击 · 双龙";
+        case CombatState::AttackLight5: return "轻击 · 终式";
+        case CombatState::AttackHeavy:  return "蓄力重击";
+        case CombatState::Dodge:        return "闪避（无敌帧）";
+        case CombatState::Block:        return "格挡 / 弹反";
+        case CombatState::ParrySuccess: return "完美弹反！";
+        case CombatState::RockSolid:    return "铜头铁臂";
+        case CombatState::HitStun:      return "受击硬直";
+        case CombatState::Staggered:    return "破防失衡";
+        case CombatState::Dead:         return "已战败";
     }
-    return "Idle";
+    return "待机";
 }
 
 struct FloatingDamageNumber {
@@ -445,6 +445,8 @@ struct EnemyActor {
     bool trainingDummy = false;
 
     Vec3 knockbackVelocity{};
+    float verticalVelocity = 0.0f;
+    bool grounded = true;
     BladeSegment currentBlade{};
 
     bool isAlive() const noexcept { return aiState != EnemyAiState::Dead && hp > 0.0f; }
@@ -535,8 +537,8 @@ public:
         target->currentBlade.active = false;
         cameraJuice.addTrauma(0.32f);
         cameraJuice.addChromaticPulse(0.004f);
-        triggerCallout("IMMOBILIZED!  定!", {1.0f, 0.88f, 0.25f, 1.0f}, 1.15f);
-        spawnDamageText(target->position + Vec3{0, target->height + 0.3f, 0}, "定 IMMOBILIZED!", {1.0f, 0.90f, 0.25f, 1.0f}, true);
+        triggerCallout("定身法！", {1.0f, 0.88f, 0.25f, 1.0f}, 1.15f);
+        spawnDamageText(target->position + Vec3{0, target->height + 0.3f, 0}, "定身法！", {1.0f, 0.90f, 0.25f, 1.0f}, true);
         frameEvents.push_back({CombatEventKind::SpellImmobilize, target->position + Vec3{0, 1.1f, 0}, {0, 1, 0}, 0.0f, target->id});
         return true;
     }
@@ -549,7 +551,7 @@ public:
         player.state = CombatState::RockSolid;
         player.stateTimer = 0.0f;
         cameraJuice.addTrauma(0.28f);
-        triggerCallout("ROCK SOLID  铜头铁臂", {1.0f, 0.78f, 0.24f, 1.0f}, 0.95f);
+        triggerCallout("铜头铁臂", {1.0f, 0.78f, 0.24f, 1.0f}, 0.95f);
         frameEvents.push_back({CombatEventKind::SpellRockSolid, playerPos + Vec3{0, 1.1f, 0}, {0, 1, 0}, 0.0f, 0});
         return true;
     }
@@ -564,7 +566,7 @@ public:
         player.dodgeDir = (length(forwardDir) > 0.05f) ? normalize(forwardDir) : Vec3{0, 0, 1};
         cameraJuice.addFovKick(3.2f);
         cameraJuice.addChromaticPulse(0.005f);
-        triggerCallout("CLOUD STEP  聚形散气", {0.42f, 0.92f, 1.0f, 1.0f}, 1.05f);
+        triggerCallout("聚形散气", {0.42f, 0.92f, 1.0f, 1.0f}, 1.05f);
         frameEvents.push_back({CombatEventKind::SpellCloudStep, playerPos + Vec3{0, 1.0f, 0}, player.dodgeDir, 0.0f, 0});
         return true;
     }
@@ -574,14 +576,14 @@ public:
         --player.gourdCharges;
         const float healAmt = std::min(player.maxHp - player.hp, player.maxHp * 0.55f);
         player.hp += healAmt;
-        spawnDamageText(playerPos + Vec3{0, 1.85f, 0}, std::format("+{:.0f} HP", healAmt), {0.35f, 1.0f, 0.58f, 1.0f}, true);
+        spawnDamageText(playerPos + Vec3{0, 1.85f, 0}, std::format("玉液葫芦 +{:.0f}", healAmt), {0.35f, 1.0f, 0.58f, 1.0f}, true);
         frameEvents.push_back({CombatEventKind::GourdHeal, playerPos + Vec3{0, 1.0f, 0}, {0, 1, 0}, healAmt, 0});
         return true;
     }
 
     void restAtShrine(const Vec3& playerPos) {
         player.resetFull();
-        triggerCallout("SHRINE RESTORED  土地庙", {1.0f, 0.88f, 0.40f, 1.0f}, 1.6f);
+        triggerCallout("土地庙已休整", {1.0f, 0.88f, 0.40f, 1.0f}, 1.6f);
         frameEvents.push_back({CombatEventKind::ShrineRest, playerPos + Vec3{0, 1.0f, 0}, {0, 1, 0}, 0.0f, 0});
     }
 
@@ -693,12 +695,15 @@ public:
         });
     }
 
+    using GroundHeightSampler = std::function<std::optional<float>(float x, float z, float probeTopY)>;
+
     void update(
         float dt,
         Vec3& playerPos,
         float& playerYawDeg,
         const PlayerCombatInput& input,
-        const CollisionWorld* collision = nullptr
+        const CollisionWorld* collision = nullptr,
+        const GroundHeightSampler& groundSampler = {}
     ) {
         const float rawDt = std::clamp(dt, 1e-4f, 0.05f);
         frameEvents.clear();
@@ -732,7 +737,7 @@ public:
         const float playerDt = (m_slowMoTimer > 0.0f) ? (rawDt * std::max(0.55f, m_worldTimeScale)) : effDt;
         updatePlayerFsm(playerDt, playerPos, playerYawDeg, input);
         evaluatePlayerHits(playerPos, playerYawDeg);
-        updateEnemies(effDt, playerPos, playerYawDeg, collision);
+        updateEnemies(effDt, playerPos, playerYawDeg, collision, groundSampler);
     }
 
 private:
@@ -761,7 +766,7 @@ private:
                         player.addFocus(45.0f);
                         triggerSlowMo(0.28f, 0.40f);
                         cameraJuice.addChromaticPulse(0.008f);
-                        triggerCallout("SEE-THROUGH!  识破!", {1.0f, 0.42f, 0.18f, 1.0f}, 1.15f);
+                        triggerCallout("识破反击！", {1.0f, 0.42f, 0.18f, 1.0f}, 1.15f);
                         frameEvents.push_back({CombatEventKind::SeeThrough, playerPos + Vec3{0, 1.2f, 0}, {0, 1, 0}, 0.0f, e.id});
                         break;
                     }
@@ -852,8 +857,8 @@ private:
         triggerSlowMo(0.24f, 0.55f);
         cameraJuice.addFovKick(3.8f);
         cameraJuice.addChromaticPulse(0.008f);
-        triggerCallout("PERFECT DODGE!  完美闪身", {0.42f, 0.96f, 1.0f, 1.0f}, 1.05f);
-        spawnDamageText(playerPos + Vec3{0, 1.9f, 0}, "PERFECT DODGE! +FOCUS", {0.42f, 0.96f, 1.0f, 1.0f}, true);
+        triggerCallout("完美闪身！", {0.42f, 0.96f, 1.0f, 1.0f}, 1.05f);
+        spawnDamageText(playerPos + Vec3{0, 1.9f, 0}, "完美闪身！+棍势", {0.42f, 0.96f, 1.0f, 1.0f}, true);
         frameEvents.push_back({CombatEventKind::PerfectDodge, playerPos + Vec3{0, 1.0f, 0}, player.dodgeDir, 0.0f, 0});
     }
 
@@ -1114,7 +1119,7 @@ private:
                 e.windupDuration = 0.50f;
                 cameraJuice.addTrauma(0.88f);
                 cameraJuice.addChromaticPulse(0.010f);
-                triggerCallout("PHASE II  妖风再起!", {1.0f, 0.28f, 0.20f, 1.0f}, 2.0f);
+                triggerCallout("二阶段 · 狂暴！", {1.0f, 0.28f, 0.20f, 1.0f}, 2.0f);
                 frameEvents.push_back({CombatEventKind::BossPhase2, e.position + Vec3{0, 1.2f, 0}, {0, 1, 0}, 0.0f, e.id});
             }
 
@@ -1140,9 +1145,9 @@ private:
                 e.currentBlade.active = false;
                 if (e.isBoss) {
                     triggerSlowMo(0.22f, 0.85f);
-                    triggerCallout("DEFEATED  降伏黑风!", {1.0f, 0.88f, 0.30f, 1.0f}, 3.2f);
+                    triggerCallout("强敌已降伏！", {1.0f, 0.88f, 0.30f, 1.0f}, 3.2f);
                 }
-                spawnDamageText(impactPos + Vec3{0, 0.7f, 0}, std::format("-{:.0f} KO!", finalDmg), {1.0f, 0.32f, 0.22f, 1.0f}, true);
+                spawnDamageText(impactPos + Vec3{0, 0.7f, 0}, std::format("-{:.0f} 击杀！", finalDmg), {1.0f, 0.32f, 0.22f, 1.0f}, true);
                 frameEvents.push_back({CombatEventKind::EnemyDefeated, impactPos, kbDir, finalDmg, e.id});
             } else if (e.poise <= 0.0f) {
                 e.aiState = EnemyAiState::Staggered;
@@ -1150,7 +1155,7 @@ private:
                 e.poise = e.maxPoise;
                 e.hasAttackToken = false;
                 e.currentBlade.active = false;
-                spawnDamageText(impactPos + Vec3{0, 0.7f, 0}, std::format("BREAK! -{:.0f}", finalDmg), {0.35f, 0.88f, 1.0f, 1.0f}, true);
+                spawnDamageText(impactPos + Vec3{0, 0.7f, 0}, std::format("破防！-{:.0f}", finalDmg), {0.35f, 0.88f, 1.0f, 1.0f}, true);
                 frameEvents.push_back({CombatEventKind::HitCrit, impactPos, kbDir, finalDmg, e.id});
             } else {
                 if (!e.isImmobilized() && (e.aiState != EnemyAiState::Windup || def->isHeavy)) {
@@ -1160,9 +1165,9 @@ private:
                     e.currentBlade.active = false;
                 }
                 const bool critStyle = isStaggerCrit || isUnveil || isShatter || def->isHeavy || player.seeThroughActive;
-                std::string label = isShatter ? std::format("SHATTER -{:.0f}!", finalDmg)
-                                  : isUnveil  ? std::format("UNVEIL -{:.0f}!", finalDmg)
-                                  : isStaggerCrit ? std::format("CRIT -{:.0f}!", finalDmg)
+                std::string label = isShatter ? std::format("碎定 -{:.0f}！", finalDmg)
+                                  : isUnveil  ? std::format("破隐暴击 -{:.0f}！", finalDmg)
+                                  : isStaggerCrit ? std::format("破防处决 -{:.0f}！", finalDmg)
                                   : std::format("-{:.0f}", finalDmg);
                 spawnDamageText(
                     impactPos + Vec3{0, 0.55f, 0},
@@ -1178,7 +1183,61 @@ private:
         }
     }
 
-    void updateEnemies(float dt, const Vec3& playerPos, float playerYawDeg, const CollisionWorld* collision) {
+    void groundEnemy(
+        EnemyActor& e,
+        float dt,
+        const CollisionWorld* collision,
+        const GroundHeightSampler& groundSampler
+    ) {
+        if (!groundSampler && (!collision || collision->triangleCount() == 0)) {
+            return; // No world geometry supplied (e.g. flat headless unit tests)
+        }
+        const float probeTopY = e.position.y + 1.35f;
+        std::optional<float> groundY;
+        if (groundSampler) {
+            groundY = groundSampler(e.position.x, e.position.z, probeTopY);
+        }
+        if (!groundY && collision && collision->triangleCount() > 0) {
+            const auto g = collision->sampleGroundHeight(e.position.x, e.position.z, probeTopY, 60.0f);
+            if (g.hit) groundY = g.y;
+        }
+
+        if (groundY) {
+            const float gy = *groundY;
+            if (e.grounded && e.position.y >= gy - 1.35f && e.position.y <= gy + 1.10f) {
+                e.position.y = gy;
+                e.verticalVelocity = 0.0f;
+                e.grounded = true;
+            } else if (e.position.y > gy + 0.02f) {
+                e.verticalVelocity = std::max(-35.0f, e.verticalVelocity - 22.0f * dt);
+                e.position.y += e.verticalVelocity * dt;
+                if (e.position.y <= gy) {
+                    e.position.y = gy;
+                    e.verticalVelocity = 0.0f;
+                    e.grounded = true;
+                } else {
+                    e.grounded = false;
+                }
+            } else {
+                e.position.y = gy;
+                e.verticalVelocity = 0.0f;
+                e.grounded = true;
+            }
+        } else {
+            e.verticalVelocity = std::max(-35.0f, e.verticalVelocity - 22.0f * dt);
+            e.position.y = std::max(-40.0f, e.position.y + e.verticalVelocity * dt);
+            e.grounded = (e.position.y <= -40.0f);
+            if (e.grounded) e.verticalVelocity = 0.0f;
+        }
+    }
+
+    void updateEnemies(
+        float dt,
+        const Vec3& playerPos,
+        float playerYawDeg,
+        const CollisionWorld* collision,
+        const GroundHeightSampler& groundSampler
+    ) {
         std::uint32_t activeTokens = 0;
         for (const auto& e : enemies) {
             if (e.isAlive() && e.hasAttackToken) ++activeTokens;
@@ -1191,14 +1250,17 @@ private:
 
             if (!e.isAlive()) {
                 e.stateTimer += dt;
+                groundEnemy(e, dt, collision, groundSampler);
                 continue;
             }
             if (e.immobilizeTimer > 0.0f) {
                 e.immobilizeTimer = std::max(0.0f, e.immobilizeTimer - dt);
+                groundEnemy(e, dt, collision, groundSampler);
                 continue; // Frozen solid in golden runes!
             }
             if (e.hitstopTimer > 0.0f) {
                 e.hitstopTimer = std::max(0.0f, e.hitstopTimer - dt);
+                groundEnemy(e, dt, collision, groundSampler);
                 continue;
             }
 
@@ -1367,9 +1429,9 @@ private:
             e.position.x += moveDelta.x;
             e.position.z += moveDelta.z;
             if (collision && collision->triangleCount() > 0) {
-                const auto ground = collision->sampleGroundHeight(e.position.x, e.position.z, e.position.y + 1.2f, 5.2f);
-                if (ground.hit) e.position.y = ground.y;
+                e.position = collision->resolveHorizontalWalls(e.position, e.radius, 0.70f, e.height);
             }
+            groundEnemy(e, dt, collision, groundSampler);
         }
     }
 
@@ -1395,8 +1457,8 @@ private:
             cameraJuice.addTrauma(0.78f);
             cameraJuice.addFovKick(5.2f);
             cameraJuice.addChromaticPulse(0.008f);
-            triggerCallout("ROCK SOLID DEFLECT!", {1.0f, 0.86f, 0.22f, 1.0f}, 1.25f);
-            spawnDamageText(hitSpot + Vec3{0, 0.65f, 0}, "DEFLECT! +60 FOCUS", {1.0f, 0.88f, 0.25f, 1.0f}, true);
+            triggerCallout("铜头弹反！", {1.0f, 0.86f, 0.22f, 1.0f}, 1.25f);
+            spawnDamageText(hitSpot + Vec3{0, 0.65f, 0}, "铜头弹反！+60棍势", {1.0f, 0.88f, 0.25f, 1.0f}, true);
             frameEvents.push_back({CombatEventKind::Parry, hitSpot, dirToPlayer * -1.0f, 0.0f, attacker.id});
             return;
         }
@@ -1406,7 +1468,7 @@ private:
             if (player.perfectDodgeWindowTimer > 0.0f) {
                 triggerPerfectDodge(playerPos);
             } else {
-                spawnDamageText(hitSpot + Vec3{0, 0.5f, 0}, "DODGE!", {0.42f, 0.95f, 1.0f, 1.0f}, false);
+                spawnDamageText(hitSpot + Vec3{0, 0.5f, 0}, "闪避！", {0.42f, 0.95f, 1.0f, 1.0f}, false);
             }
             return;
         }
@@ -1429,8 +1491,8 @@ private:
             cameraJuice.addTrauma(0.68f);
             cameraJuice.addFovKick(4.5f);
             cameraJuice.addChromaticPulse(0.006f);
-            triggerCallout("PERFECT PARRY!", {1.0f, 0.88f, 0.28f, 1.0f}, 1.05f);
-            spawnDamageText(hitSpot + Vec3{0, 0.65f, 0}, "PERFECT PARRY!", {1.0f, 0.88f, 0.25f, 1.0f}, true);
+            triggerCallout("完美弹反！", {1.0f, 0.88f, 0.28f, 1.0f}, 1.05f);
+            spawnDamageText(hitSpot + Vec3{0, 0.65f, 0}, "完美弹反！", {1.0f, 0.88f, 0.25f, 1.0f}, true);
             frameEvents.push_back({CombatEventKind::Parry, hitSpot, dirToPlayer * -1.0f, 0.0f, attacker.id});
             return;
         }
@@ -1443,7 +1505,7 @@ private:
             player.hp = std::max(1.0f, player.hp - chip);
             player.hitstopTimer = 0.045f * cameraJuice.hitstopScale;
             cameraJuice.addTrauma(0.30f);
-            spawnDamageText(hitSpot + Vec3{0, 0.5f, 0}, "BLOCKED", {0.72f, 0.86f, 1.0f, 1.0f}, false);
+            spawnDamageText(hitSpot + Vec3{0, 0.5f, 0}, "格挡", {0.72f, 0.86f, 1.0f, 1.0f}, false);
             frameEvents.push_back({CombatEventKind::Block, hitSpot, dirToPlayer, chip, attacker.id});
             return;
         }

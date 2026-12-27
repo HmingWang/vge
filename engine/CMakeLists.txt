@@ -28,16 +28,19 @@ target_sources(vge
             src/skeleton.cppm
             src/physics.cppm
             src/jolt_physics.cppm
+            src/traversal.cppm
             src/combat.cppm
             src/vfx.cppm
             src/audio.cppm
             src/job_system.cppm
             src/wow_blp.cppm
             src/asset.cppm
+            src/resource_manager.cppm
             src/wow_m2.cppm
             src/wow_world.cppm
             src/wuxia_world.cppm
             src/wuxia_character.cppm
+            src/open_world.cppm
             src/ecs.cppm
             src/imgui_layer.cppm
             src/pbr_renderer.cppm

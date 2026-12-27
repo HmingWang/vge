@@ -24,10 +24,11 @@ layout(set = 0, binding = 0) uniform SceneUBO {
     vec4 fogColorDensity;
     vec4 fogHeightParams;
     vec4 params;
-    PointLight pointLights[8];
+    PointLight pointLights[16];
     vec4 skyboxParams;
     vec4 giParams;
     vec4 shCoeffs[9];
+    vec4 envStateParams;
 } scene;
 
 layout(set = 1, binding = 0) uniform sampler2D hdrColorTex;
@@ -154,7 +155,7 @@ vec3 computeGodRays(vec2 uv) {
         curUv -= delta;
         if (curUv.x >= 0.0 && curUv.x <= 1.0 && curUv.y >= 0.0 && curUv.y <= 1.0) {
             float d = texture(depthTex, curUv).r;
-            float skyMask = smoothstep(0.996, 0.9999, d);
+            float skyMask = step(0.99998, d);
             accum += skyMask * illuminationDecay;
         }
         illuminationDecay *= 0.935;
@@ -163,22 +164,32 @@ vec3 computeGodRays(vec2 uv) {
 }
 
 void main() {
-    vec2 centerVec = inUV - vec2(0.5);
+    vec2 uv = inUV;
+    // Gentle underwater wavy refraction distortion when camera is submerged
+    float uwFactor = clamp(scene.envStateParams.x, 0.0, 1.0);
+    if (uwFactor > 0.01) {
+        float t = scene.skyHorizonColor.w;
+        uv.x += sin(uv.y * 28.0 + t * 2.6) * 0.0028 * uwFactor;
+        uv.y += cos(uv.x * 22.0 + t * 2.1) * 0.0020 * uwFactor;
+        uv = clamp(uv, vec2(0.001), vec2(0.999));
+    }
+
+    vec2 centerVec = uv - vec2(0.5);
     float edge2 = dot(centerVec, centerVec);
     vec2 caShift = centerVec * (pc.chromaticAberration * edge2 * 4.0);
 
     vec3 hdr;
     if (pc.chromaticAberration > 0.00015) {
-        hdr.r = texture(hdrColorTex, clamp(inUV + caShift, 0.001, 0.999)).r;
-        hdr.g = texture(hdrColorTex, inUV).g;
-        hdr.b = texture(hdrColorTex, clamp(inUV - caShift, 0.001, 0.999)).b;
+        hdr.r = texture(hdrColorTex, clamp(uv + caShift, 0.001, 0.999)).r;
+        hdr.g = texture(hdrColorTex, uv).g;
+        hdr.b = texture(hdrColorTex, clamp(uv - caShift, 0.001, 0.999)).b;
     } else {
-        hdr = texture(hdrColorTex, inUV).rgb;
+        hdr = texture(hdrColorTex, uv).rgb;
     }
 
     // Luminance-Aware GTAO + Screen-Space Contact Shadows + Real-Time SSGI Indirect Bounce
-    float pixelDepth = texture(depthTex, inUV).r;
-    if (pixelDepth < 0.9999) {
+    float pixelDepth = texture(depthTex, uv).r;
+    if (pixelDepth < 0.99998) {
         vec2 aoContact = texture(ssaoTex, inUV).rg;
         float hdrLuma = dot(hdr, vec3(0.2126, 0.7152, 0.0722));
 
@@ -199,7 +210,15 @@ void main() {
 
     // Volumetric Sun God-Rays
     if ((pc.flags & 16u) != 0u) {
-        hdr += computeGodRays(inUV);
+        hdr += computeGodRays(uv);
+    }
+
+    // Underwater Jade-Blue Depth Fog & Optical Grade when submerged
+    if (uwFactor > 0.01) {
+        float d = texture(depthTex, uv).r;
+        float fogAmt = smoothstep(0.94, 0.999, d) * 0.62 + 0.14;
+        vec3 deepWaterFog = vec3(0.03, 0.22, 0.30);
+        hdr = mix(hdr * vec3(0.62, 0.96, 1.06), deepWaterFog, fogAmt * uwFactor);
     }
 
     // Physically-Based Dual-Kawase HDR Bloom

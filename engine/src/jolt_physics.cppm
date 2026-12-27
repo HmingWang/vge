@@ -46,6 +46,10 @@ public:
 
     // Static world geometry (replaces previous static MeshShape)
     void rebuildStaticWorld(const CollisionWorld& collisionWorld);
+    // Incremental per-chunk static collision meshes for seamless open-world streaming
+    PhysicsBodyId addStaticMesh(std::span<const CollisionTriangle> triangles);
+    void removeStaticMesh(PhysicsBodyId bodyId);
+    void clearExtraStaticMeshes();
 
     // Dynamic rigid bodies
     PhysicsBodyId spawnDynamicBox(const Vec3& position, const Vec3& halfExtents, float mass = 12.0f, const Vec3& linearVelocity = {});
@@ -61,6 +65,8 @@ public:
     void createCharacter(const Vec3& feetPos, float radius = 0.42f, float totalHeight = 1.75f);
     void setCharacterPosition(const Vec3& feetPos);
     PhysicsCharacterState updateCharacter(float dt, const Vec3& desiredHorizVel, bool jumpPressed, float jumpSpeed = 8.4f, float gravity = -22.0f, float stepUpHeight = 0.70f);
+    // Full 3D collision-aware movement (Flying Mount & Underwater Swimming)
+    PhysicsCharacterState updateCharacterFree3D(float dt, const Vec3& desiredVel3D);
 
     // Sensor trigger zones
     void clearTriggerZones();

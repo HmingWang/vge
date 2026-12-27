@@ -822,10 +822,11 @@ inline GltfAsset buildSculptedWuxiaCharacter(AssetManager& assets, WuxiaArchetyp
             {{sx * 0.120f * s * wMul, 0.70f * s, 0.01f * s}, 0.088f * s * wMul, 0.092f * s * wMul, th},
             {{sx * 0.120f * s * wMul, 0.50f * s, 0.01f * s}, 0.070f * s * wMul, 0.074f * s * wMul, sn},
             {{sx * 0.120f * s * wMul, 0.28f * s, 0.00f}, 0.074f * s * wMul, 0.076f * s * wMul, sn},
-            {{sx * 0.120f * s * wMul, 0.08f * s, 0.00f}, 0.058f * s * wMul, 0.064f * s * wMul, ft},
+            {{sx * 0.120f * s * wMul, 0.10f * s, 0.00f}, 0.058f * s * wMul, 0.064f * s * wMul, ft},
+            {{sx * 0.120f * s * wMul, 0.008f * s, 0.00f}, 0.062f * s * wMul, 0.070f * s * wMul, ft},
         }, 16, true, true, 1.4f);
-        // Sculpted upturned Chinese war boot toe
-        armorGeo.addEllipsoid({sx * 0.12f * s * wMul, 0.065f * s, 0.075f * s}, {0.065f * s * wMul, 0.058f * s, 0.125f * s}, ft, 14, 10);
+        // Sculpted upturned Chinese war boot sole flush with y = 0.000
+        armorGeo.addEllipsoid({sx * 0.12f * s * wMul, 0.048f * s, 0.075f * s}, {0.065f * s * wMul, 0.048f * s, 0.125f * s}, ft, 14, 10);
         // Knee guard
         armorGeo.addEllipsoid({sx * 0.12f * s * wMul, 0.51f * s, 0.085f * s}, {0.062f * s, 0.068f * s, 0.042f * s}, sn, 12, 8);
     }

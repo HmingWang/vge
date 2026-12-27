@@ -24,10 +24,11 @@ layout(set = 0, binding = 0) uniform SceneUBO {
     vec4 fogColorDensity;
     vec4 fogHeightParams;
     vec4 params;
-    PointLight pointLights[8];
+    PointLight pointLights[16];
     vec4 skyboxParams;    // x = skyboxRotRad, y = skyboxExposure, z = useCubemap (0/1), w = giStrength
     vec4 giParams;        // x = ssgiIntensity, y = ssgiRadius, z = skyVisibility, w = multiBounceStrength
     vec4 shCoeffs[9];
+    vec4 envStateParams;
 } scene;
 
 layout(set = 0, binding = 3) uniform samplerCube skyboxCube;
@@ -80,11 +81,11 @@ void main() {
         vec3 rotDir = rotateY(rayDir, -scene.skyboxParams.x);
         sky = texture(skyboxCube, rotDir).rgb * max(0.05, scene.skyboxParams.y);
 
-        // Live animated thin high-altitude clouds blended softly over the cubemap
+        // Live animated thin high-altitude clouds blended softly over the cubemap (no horizon stretching)
         float coverage = clamp(scene.skyZenithColor.w, 0.0, 1.0);
-        if (rayDir.y > 0.06 && coverage > 0.02) {
+        if (rayDir.y > 0.09 && coverage > 0.02) {
             float t = scene.skyHorizonColor.w;
-            vec2 cloudUv = rayDir.xz / (rayDir.y + 0.16);
+            vec2 cloudUv = rayDir.xz / (rayDir.y + 0.22);
             vec2 drift1 = cloudUv * 0.72 + vec2(t * 0.011, t * 0.005);
             vec2 drift2 = cloudUv * 1.48 - vec2(t * 0.007, -t * 0.010);
             float c1 = fbm(drift1);
@@ -98,7 +99,7 @@ void main() {
             vec3 cloudShadow = mix(scene.skyZenithColor.rgb * 0.45, scene.fogColorDensity.rgb * 0.72, 0.5);
             vec3 cloudBright = scene.sunColorIntensity.rgb * (0.85 + silverLining);
             vec3 cloudCol = mix(cloudShadow, cloudBright, selfLit);
-            float horizonFade = smoothstep(0.06, 0.26, rayDir.y);
+            float horizonFade = smoothstep(0.09, 0.34, rayDir.y);
             sky = mix(sky, cloudCol, density * horizonFade * 0.42);
         }
     } else {

@@ -20,7 +20,7 @@ import :vfx;
 
 export namespace vge {
 
-inline constexpr std::uint32_t kMaxPointLights = 8;
+inline constexpr std::uint32_t kMaxPointLights = 16;
 inline constexpr std::uint32_t kShadowAtlasWidth = 4096;
 inline constexpr std::uint32_t kShadowAtlasHeight = 2048;
 inline constexpr std::uint32_t kBloomMipCount = 5;
@@ -100,6 +100,13 @@ struct PbrRenderSettings {
     bool  enableFxaa = true;
     bool  enableFrustumCulling = true;
     bool  wireframe = false;
+
+    // Transient runtime environment state (water/interiors; not saved to preset JSON)
+    float underwaterFactor = 0.0f;
+    float waterSurfaceY = -1000.0f;
+    float interiorBlend = 0.0f;
+    float interiorSunScale = 1.0f;
+    Vec4  waterWake{0.0f, -1000.0f, 0.0f, 0.0f}; // xyz = player world pos, w = wake intensity
 
     // Transient runtime combat pulse (does not overwrite base setting when saved)
     float dynamicChromaticBoost = 0.0f;
@@ -308,9 +315,10 @@ public:
         // Declarative Vulkan 1.3 Synchronization2 RenderGraph
         m_renderGraph.clear();
 
-        const auto shadowRes   = m_renderGraph.importImage("CSM Shadow Atlas (4096x2048 D32F)", m_shadowAtlas, RGUsage::Undefined);
-        const auto hdrRes      = m_renderGraph.importImage("HDR Color (RGBA16F)", m_hdrColor, RGUsage::Undefined);
-        const auto ssaoRawRes  = m_renderGraph.importImage("SSAO Half-Res (RG16F)", m_ssaoRaw, RGUsage::Undefined);
+        const auto shadowRes     = m_renderGraph.importImage("CSM Shadow Atlas (4096x2048 D32F)", m_shadowAtlas, RGUsage::Undefined);
+        const auto hdrRes        = m_renderGraph.importImage("HDR Color (RGBA16F)", m_hdrColor, RGUsage::Undefined);
+        const auto opaqueCopyRes = m_renderGraph.importImage("Opaque Scene Copy (RGBA16F)", m_sceneOpaqueCopy, RGUsage::Undefined);
+        const auto ssaoRawRes    = m_renderGraph.importImage("SSAO Half-Res (RG16F)", m_ssaoRaw, RGUsage::Undefined);
         const auto ssaoBlurRes = m_renderGraph.importImage("SSAO Bilateral Blur (RG16F)", m_ssaoBlur, RGUsage::Undefined);
         const auto ssgiRawRes  = m_renderGraph.importImage("SSGI Half-Res (RGBA16F)", m_ssgiRaw, RGUsage::Undefined);
         const auto ssgiBlurRes = m_renderGraph.importImage("SSGI Bilateral Blur (RGBA16F)", m_ssgiBlur, RGUsage::Undefined);
@@ -351,9 +359,9 @@ public:
             }
         );
 
-        // Pass 2: HDR Cook-Torrance/Clearcoat/SSS PBR + Sky Dome + Additive HDR VFX
+        // Pass 2: Opaque HDR Cook-Torrance/Clearcoat/SSS PBR + Skybox
         m_renderGraph.addPass(
-            "2. HDR PBR + SkyDome + VFX",
+            "2. Opaque HDR PBR + Skybox",
             [&](RGPassBuilder& b) {
                 b.read(shadowRes, RGUsage::SampledFragment);
                 b.write(hdrRes, RGUsage::ColorAttachmentWrite);
@@ -361,6 +369,43 @@ public:
             },
             [this, &frame, &scene](const vk::raii::CommandBuffer& cmd) {
                 recordPbrPass(cmd, frame, scene);
+            }
+        );
+
+        // Pass 2b: Snapshot Opaque HDR Scene for Realistic Water Refraction & SSR
+        m_renderGraph.addPass(
+            "2b. Copy Opaque (Water SSR/Refr)",
+            [&](RGPassBuilder& b) {
+                b.read(hdrRes, RGUsage::TransferSrc);
+                b.write(opaqueCopyRes, RGUsage::TransferDst);
+            },
+            [this, &frame](const vk::raii::CommandBuffer& cmd) {
+                vk::ImageCopy region{
+                    .srcSubresource = {vk::ImageAspectFlagBits::eColor, 0, 0, 1},
+                    .srcOffset = {0, 0, 0},
+                    .dstSubresource = {vk::ImageAspectFlagBits::eColor, 0, 0, 1},
+                    .dstOffset = {0, 0, 0},
+                    .extent = {frame.extent.width, frame.extent.height, 1},
+                };
+                cmd.copyImage(
+                    m_hdrColor.handle(), vk::ImageLayout::eTransferSrcOptimal,
+                    m_sceneOpaqueCopy.handle(), vk::ImageLayout::eTransferDstOptimal,
+                    region
+                );
+            }
+        );
+
+        // Pass 2c: Realistic Gerstner Water (Refraction + SSR + Foam) + Additive HDR VFX
+        m_renderGraph.addPass(
+            "2c. Realistic Water + HDR VFX",
+            [&](RGPassBuilder& b) {
+                b.read(shadowRes, RGUsage::SampledFragment);
+                b.read(opaqueCopyRes, RGUsage::SampledFragment);
+                b.read(depthRes, RGUsage::DepthReadOnly);
+                b.write(hdrRes, RGUsage::ColorAttachmentReadWrite);
+            },
+            [this, &frame, &scene](const vk::raii::CommandBuffer& cmd) {
+                recordWaterAndVfxPass(cmd, frame, scene);
             }
         );
 
@@ -516,6 +561,7 @@ private:
         Vec4 skyboxParams;      // x=skyboxRotRad, y=skyboxExposure, z=useCubemap, w=giStrength
         Vec4 giParams;          // x=ssgiIntensity, y=ssgiRadius, z=skyVisibility, w=multiBounceStrength
         std::array<Vec4, 9> shCoeffs{};
+        Vec4 envStateParams;    // x=underwaterFactor, y=waterSurfaceY, z=interiorBlend, w=interiorSunScale
     };
 
     struct ShadowPush {
@@ -532,6 +578,11 @@ private:
         std::uint32_t boneCount = 0;
         std::uint32_t pad0 = 0;
         std::uint32_t pad1 = 0;
+    };
+
+    struct WaterPush {
+        Mat4 model;
+        Vec4 playerWake{};
     };
 
     struct SsaoPush {
@@ -594,7 +645,14 @@ private:
     }
 
     void createResolutionTargets(vk::Extent2D extent) {
-        m_hdrColor = Image::createColorAttachment(*m_allocator, extent, vk::Format::eR16G16B16A16Sfloat, vk::ImageUsageFlagBits::eSampled);
+        m_hdrColor = Image::createColorAttachment(
+            *m_allocator, extent, vk::Format::eR16G16B16A16Sfloat,
+            vk::ImageUsageFlagBits::eSampled | vk::ImageUsageFlagBits::eTransferSrc
+        );
+        m_sceneOpaqueCopy = Image::createColorAttachment(
+            *m_allocator, extent, vk::Format::eR16G16B16A16Sfloat,
+            vk::ImageUsageFlagBits::eSampled | vk::ImageUsageFlagBits::eTransferDst
+        );
         m_ldrColor = Image::createColorAttachment(*m_allocator, extent, vk::Format::eR16G16B16A16Sfloat, vk::ImageUsageFlagBits::eSampled);
 
         const vk::Extent2D half = halfExtent(extent, 1);
@@ -685,6 +743,7 @@ private:
         m_ssaoBlurSet = m_descriptorPool.allocate(*m_ssaoBlurLayout);
         m_ssgiSet = m_descriptorPool.allocate(*m_ssaoBlurLayout);
         m_ssgiBlurSet = m_descriptorPool.allocate(*m_ssaoBlurLayout);
+        m_waterEnvSet = m_descriptorPool.allocate(*m_ssaoBlurLayout);
         m_bloomDownSets = m_descriptorPool.allocateMany(*m_singleTexLayout, kBloomMipCount);
         m_bloomUpSets = m_descriptorPool.allocateMany(*m_singleTexLayout, kBloomMipCount - 1);
         m_postSet = m_descriptorPool.allocate(*m_postLayout);
@@ -720,6 +779,11 @@ private:
             .writeImage(1, m_swapchain->depthImageView(), m_nearestClampSampler, vk::ImageLayout::eDepthReadOnlyOptimal)
             .update(*m_ctx, *m_ssgiBlurSet);
 
+        DescriptorWriter{}
+            .writeImage(0, m_sceneOpaqueCopy, m_linearClampSampler, vk::ImageLayout::eShaderReadOnlyOptimal)
+            .writeImage(1, m_swapchain->depthImageView(), m_nearestClampSampler, vk::ImageLayout::eDepthReadOnlyOptimal)
+            .update(*m_ctx, *m_waterEnvSet);
+
         for (std::uint32_t i = 0; i < kBloomMipCount; ++i) {
             const Image& src = (i == 0) ? m_hdrColor : m_bloomMips[i - 1];
             DescriptorWriter{}
@@ -749,6 +813,8 @@ private:
         auto shadowVert    = ShaderModule::fromFile(*m_ctx, shaderDir / "shadow.vert.spv");
         auto pbrVert       = ShaderModule::fromFile(*m_ctx, shaderDir / "pbr.vert.spv");
         auto pbrFrag       = ShaderModule::fromFile(*m_ctx, shaderDir / "pbr.frag.spv");
+        auto waterVert     = ShaderModule::fromFile(*m_ctx, shaderDir / "water.vert.spv");
+        auto waterFrag     = ShaderModule::fromFile(*m_ctx, shaderDir / "water.frag.spv");
         auto skyVert       = ShaderModule::fromFile(*m_ctx, shaderDir / "sky.vert.spv");
         auto skyFrag       = ShaderModule::fromFile(*m_ctx, shaderDir / "sky.frag.spv");
         auto fullVert      = ShaderModule::fromFile(*m_ctx, shaderDir / "tonemap.vert.spv");
@@ -769,7 +835,7 @@ private:
             .setVertexType<PBRVertex>()
             .setCullMode(vk::CullModeFlagBits::eNone, vk::FrontFace::eCounterClockwise)
             .setDepthTest(true, true)
-            .setDepthBias(0.55f, 1.25f)
+            .setDepthBias(0.95f, 2.0f)
             .setDepthFormat(m_shadowAtlas.format())
             .setDescriptorSetLayouts({*m_sceneLayout})
             .addPushConstantRange(vk::ShaderStageFlagBits::eVertex, sizeof(ShadowPush))
@@ -809,6 +875,19 @@ private:
             .setColorFormat(m_hdrColor.format())
             .setDepthFormat(m_swapchain->depthFormat())
             .setDescriptorSetLayouts({*m_sceneLayout})
+            .build(*m_ctx);
+
+        // 2b-water. Realistic AAA Gerstner Water (Refraction + Beer-Lambert + SSR + Caustics + Foam + Wake)
+        m_waterPipeline = GraphicsPipelineBuilder{}
+            .setShaders(waterVert, waterFrag)
+            .setVertexType<PBRVertex>()
+            .setCullMode(vk::CullModeFlagBits::eNone)
+            .setDepthTest(true, false)
+            .setBlending(BlendMode::Alpha)
+            .setColorFormat(m_hdrColor.format())
+            .setDepthFormat(m_swapchain->depthFormat())
+            .setDescriptorSetLayouts({*m_sceneLayout, m_assets->materialDescriptorLayout(), *m_ssaoBlurLayout})
+            .addPushConstantRange(vk::ShaderStageFlagBits::eVertex | vk::ShaderStageFlagBits::eFragment, sizeof(WaterPush))
             .build(*m_ctx);
 
         // 2c. Additive HDR Combat VFX (Weapon Ribbon Trails & Sparks)
@@ -1003,15 +1082,28 @@ private:
         ubo.fogColorDensity = {m_settings.fogColor, m_settings.enableFog ? m_settings.fogDensity : 0.0f};
         ubo.fogHeightParams = {m_settings.fogBaseHeight, m_settings.fogHeightFalloff, m_settings.fogMieScatter, m_settings.enableGodRays ? m_settings.godRayWeight : 0.0f};
 
-        std::uint32_t pointCount = 0;
+        // Collect all enabled point lights and upload the 16 closest to the camera (great for open worlds!)
+        struct LightCandidate { float dist2; GpuPointLight gpu; };
+        std::vector<LightCandidate> candidates;
         scene.forEachLight([&](Entity, const TransformComponent& tr, const LightComponent& light) {
-            if (light.type == LightType::Point && pointCount < kMaxPointLights) {
-                ubo.pointLights[pointCount++] = GpuPointLight{
-                    .positionRange = {tr.position, light.range},
-                    .colorIntensity = {light.color, light.intensity},
-                };
+            if (light.type == LightType::Point) {
+                const Vec3 d = tr.position - camera.position;
+                candidates.push_back({
+                    dot(d, d),
+                    GpuPointLight{
+                        .positionRange = {tr.position, light.range},
+                        .colorIntensity = {light.color, light.intensity},
+                    },
+                });
             }
         });
+        std::ranges::sort(candidates, [](const LightCandidate& a, const LightCandidate& b) {
+            return a.dist2 < b.dist2;
+        });
+        const std::uint32_t pointCount = static_cast<std::uint32_t>(std::min<std::size_t>(candidates.size(), kMaxPointLights));
+        for (std::uint32_t i = 0; i < pointCount; ++i) {
+            ubo.pointLights[i] = candidates[i].gpu;
+        }
         ubo.params = {
             static_cast<float>(pointCount),
             m_settings.enableShadows ? 1.0f : 0.0f,
@@ -1031,6 +1123,12 @@ private:
             m_settings.multiBounceStrength,
         };
         ubo.shCoeffs = m_envMap.irradianceSH.coeffs;
+        ubo.envStateParams = {
+            m_settings.underwaterFactor,
+            m_settings.waterSurfaceY,
+            m_settings.interiorBlend,
+            m_settings.interiorSunScale,
+        };
         m_sceneUbos[frameIndex].write(ubo);
     }
 
@@ -1095,7 +1193,7 @@ private:
                 });
                 const Mat4& lightSpace = cascades[c];
                 scene.forEachRenderable([&](Entity, const Mat4& worldMat, const MeshRendererComponent& mr) {
-                    if (!mr.castShadow) return;
+                    if (!mr.castShadow || mr.isWater) return;
                     const auto [boneOffset, boneCount] = boneSliceFor(mr.skeletonEntity);
                     const ShadowPush push{.lightMvp = lightSpace * worldMat, .boneOffset = boneOffset, .boneCount = boneCount};
                     m_shadowPipeline.pushConstants(cmd, vk::ShaderStageFlagBits::eVertex, push);
@@ -1141,6 +1239,7 @@ private:
         m_lastDrawnMeshes = 0;
         m_lastCulledMeshes = 0;
         scene.forEachRenderable([&](Entity, const Mat4& worldMat, const MeshRendererComponent& mr) {
+            if (mr.isWater) return;
             const auto& mesh = m_assets->mesh(mr.mesh);
             const auto [boneOffset, boneCount] = boneSliceFor(mr.skeletonEntity);
             if (boneCount == 0 && !isWorldAabbVisible(mesh.bounds, worldMat)) {
@@ -1155,14 +1254,62 @@ private:
             ++m_lastDrawnMeshes;
         });
 
-        // Draw Physical Rayleigh/Mie Sky Dome + Drifting FBM Clouds behind geometry
+        // Draw Physical Rayleigh/Mie Sky Dome / HDR Cubemap Skybox behind opaque geometry
         if (m_settings.enableSkyDome && !m_settings.wireframe) {
             m_skyPipeline.bind(cmd);
             m_skyPipeline.bindDescriptorSet(cmd, *m_sceneSets[frame.frameIndex], 0);
             cmd.draw(3, 1, 0, 0);
         }
 
-        // Draw Additive HDR Combat VFX (Weapon Ribbon Trails + Hit Sparks)
+        cmd.endRendering();
+    }
+
+    void recordWaterAndVfxPass(const vk::raii::CommandBuffer& cmd, const FrameContext& frame, const Scene& scene) const {
+        vk::RenderingAttachmentInfo colorAttachment{
+            .imageView = m_hdrColor.view(),
+            .imageLayout = vk::ImageLayout::eColorAttachmentOptimal,
+            .loadOp = vk::AttachmentLoadOp::eLoad,
+            .storeOp = vk::AttachmentStoreOp::eStore,
+        };
+        vk::RenderingAttachmentInfo depthAttachment{
+            .imageView = m_swapchain->depthImageView(),
+            .imageLayout = vk::ImageLayout::eDepthReadOnlyOptimal,
+            .loadOp = vk::AttachmentLoadOp::eLoad,
+            .storeOp = vk::AttachmentStoreOp::eStore,
+        };
+        vk::RenderingInfo renderingInfo{
+            .renderArea = vk::Rect2D{{0, 0}, frame.extent},
+            .layerCount = 1,
+            .colorAttachmentCount = 1,
+            .pColorAttachments = &colorAttachment,
+            .pDepthAttachment = &depthAttachment,
+        };
+        cmd.beginRendering(renderingInfo);
+        cmd.setViewport(0, vk::Viewport{0.0f, 0.0f, static_cast<float>(frame.extent.width), static_cast<float>(frame.extent.height), 0.0f, 1.0f});
+        cmd.setScissor(0, vk::Rect2D{{0, 0}, frame.extent});
+
+        // Draw Realistic Gerstner Water Surfaces (reading Opaque Scene Copy & Read-Only Scene Depth!)
+        if (!m_settings.wireframe) {
+            bool boundWaterPipe = false;
+            scene.forEachRenderable([&](Entity, const Mat4& worldMat, const MeshRendererComponent& mr) {
+                if (!mr.isWater) return;
+                if (!boundWaterPipe) {
+                    m_waterPipeline.bind(cmd);
+                    m_waterPipeline.bindDescriptorSet(cmd, *m_sceneSets[frame.frameIndex], 0);
+                    m_waterPipeline.bindDescriptorSet(cmd, *m_waterEnvSet, 2);
+                    boundWaterPipe = true;
+                }
+                const auto& mesh = m_assets->mesh(mr.mesh);
+                const auto& mat = m_assets->material(mr.material);
+                m_waterPipeline.bindDescriptorSet(cmd, *mat.descriptorSet, 1);
+                const WaterPush push{.model = worldMat, .playerWake = m_settings.waterWake};
+                m_waterPipeline.pushConstants(cmd, vk::ShaderStageFlagBits::eVertex | vk::ShaderStageFlagBits::eFragment, push);
+                mesh.bindAndDraw(cmd);
+                ++m_lastDrawnMeshes;
+            });
+        }
+
+        // Draw Additive HDR Combat VFX (Weapon Ribbon Trails + Hit Sparks + Underwater Bubbles)
         if (m_lastVfxVertexCount > 0) {
             m_vfxPipeline.bind(cmd);
             m_vfxPipeline.bindDescriptorSet(cmd, *m_sceneSets[frame.frameIndex], 0);
@@ -1355,6 +1502,7 @@ private:
     int m_bakedSkyboxPreset = -1;
     Image m_shadowAtlas;
     Image m_hdrColor;
+    Image m_sceneOpaqueCopy;
     Image m_ldrColor;
     Image m_ssaoRaw;
     Image m_ssaoBlur;
@@ -1379,6 +1527,7 @@ private:
     vk::raii::DescriptorSet m_ssaoBlurSet{nullptr};
     vk::raii::DescriptorSet m_ssgiSet{nullptr};
     vk::raii::DescriptorSet m_ssgiBlurSet{nullptr};
+    vk::raii::DescriptorSet m_waterEnvSet{nullptr};
     std::vector<vk::raii::DescriptorSet> m_bloomDownSets;
     std::vector<vk::raii::DescriptorSet> m_bloomUpSets;
     vk::raii::DescriptorSet m_postSet{nullptr};
@@ -1387,6 +1536,7 @@ private:
     Pipeline m_shadowPipeline;
     Pipeline m_pbrPipeline;
     Pipeline m_pbrWireframePipeline;
+    Pipeline m_waterPipeline;
     Pipeline m_skyPipeline;
     Pipeline m_vfxPipeline;
     Pipeline m_ssaoPipeline;

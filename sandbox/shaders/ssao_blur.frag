@@ -9,7 +9,7 @@ layout(set = 0, binding = 1) uniform sampler2D depthTex;
 void main() {
     vec2 texel = 1.0 / vec2(textureSize(ssaoRawTex, 0));
     float centerDepth = texture(depthTex, inUV).r;
-    if (centerDepth >= 0.9999) {
+    if (centerDepth >= 0.99998) {
         outAoContact = vec2(1.0, 1.0);
         return;
     }
@@ -21,8 +21,8 @@ void main() {
             vec2 suv = inUV + vec2(x, y) * texel * 1.30;
             float d = texture(depthTex, suv).r;
             vec2 aoc = texture(ssaoRawTex, suv).rg;
-            float depthDiff = abs(d - centerDepth) * 145.0;
-            float w = exp(-depthDiff * depthDiff);
+            float relDiff = abs(d - centerDepth) / max(1e-5, 1.0 - centerDepth);
+            float w = exp(-relDiff * relDiff * 18.0);
             sum += aoc * w;
             weightSum += w;
         }

@@ -147,6 +147,10 @@ struct PhysicsWorld::Impl {
     JPH::BodyID staticWorldBody{};
     std::size_t staticTriCount = 0;
 
+    std::vector<JPH::BodyID> extraStaticBodies;
+    std::unordered_map<std::uint32_t, std::size_t> extraStaticTriCounts;
+    std::size_t extraStaticTriTotal = 0;
+
     std::vector<JPH::BodyID> dynamicBodies;
     std::vector<TriggerZoneDef> triggers;
 
@@ -184,6 +188,12 @@ struct PhysicsWorld::Impl {
         for (const auto& tz : triggers) {
             if (tz.sensorBodyId != kInvalidPhysicsBody) {
                 JPH::BodyID bid(tz.sensorBodyId);
+                bi.RemoveBody(bid);
+                bi.DestroyBody(bid);
+            }
+        }
+        for (const auto& bid : extraStaticBodies) {
+            if (!bid.IsInvalid()) {
                 bi.RemoveBody(bid);
                 bi.DestroyBody(bid);
             }
@@ -237,6 +247,74 @@ void PhysicsWorld::rebuildStaticWorld(const CollisionWorld& collisionWorld) {
     m_impl->staticWorldBody = bi.CreateAndAddBody(bodySettings, JPH::EActivation::DontActivate);
     m_impl->staticTriCount = tris.size();
     m_impl->physicsSystem.OptimizeBroadPhase();
+}
+
+PhysicsBodyId PhysicsWorld::addStaticMesh(std::span<const CollisionTriangle> triangles) {
+    if (triangles.empty()) return kInvalidPhysicsBody;
+
+    JPH::TriangleList jphTris;
+    jphTris.reserve(triangles.size());
+    for (const auto& t : triangles) {
+        jphTris.emplace_back(
+            JPH::Float3(t.a.x, t.a.y, t.a.z),
+            JPH::Float3(t.b.x, t.b.y, t.b.z),
+            JPH::Float3(t.c.x, t.c.y, t.c.z)
+        );
+    }
+
+    JPH::MeshShapeSettings meshSettings(std::move(jphTris));
+    auto shapeResult = meshSettings.Create();
+    if (shapeResult.HasError()) {
+        std::println(std::cerr, "[VGE Jolt] Failed to build chunk MeshShape: {}", shapeResult.GetError().c_str());
+        return kInvalidPhysicsBody;
+    }
+
+    auto& bi = m_impl->physicsSystem.GetBodyInterface();
+    JPH::BodyCreationSettings bodySettings(
+        shapeResult.Get(),
+        JPH::RVec3::sZero(),
+        JPH::Quat::sIdentity(),
+        JPH::EMotionType::Static,
+        Layers::NON_MOVING
+    );
+    const JPH::BodyID id = bi.CreateAndAddBody(bodySettings, JPH::EActivation::DontActivate);
+    if (id.IsInvalid()) return kInvalidPhysicsBody;
+
+    const PhysicsBodyId raw = id.GetIndexAndSequenceNumber();
+    m_impl->extraStaticBodies.push_back(id);
+    m_impl->extraStaticTriCounts[raw] = triangles.size();
+    m_impl->extraStaticTriTotal += triangles.size();
+    return raw;
+}
+
+void PhysicsWorld::removeStaticMesh(PhysicsBodyId bodyId) {
+    if (bodyId == kInvalidPhysicsBody) return;
+    JPH::BodyID bid(bodyId);
+    auto& bi = m_impl->physicsSystem.GetBodyInterface();
+    if (bi.IsAdded(bid)) {
+        bi.RemoveBody(bid);
+        bi.DestroyBody(bid);
+    }
+    if (auto it = m_impl->extraStaticTriCounts.find(bodyId); it != m_impl->extraStaticTriCounts.end()) {
+        m_impl->extraStaticTriTotal = (m_impl->extraStaticTriTotal >= it->second)
+            ? (m_impl->extraStaticTriTotal - it->second)
+            : 0;
+        m_impl->extraStaticTriCounts.erase(it);
+    }
+    std::erase(m_impl->extraStaticBodies, bid);
+}
+
+void PhysicsWorld::clearExtraStaticMeshes() {
+    auto& bi = m_impl->physicsSystem.GetBodyInterface();
+    for (const auto& bid : m_impl->extraStaticBodies) {
+        if (!bid.IsInvalid() && bi.IsAdded(bid)) {
+            bi.RemoveBody(bid);
+            bi.DestroyBody(bid);
+        }
+    }
+    m_impl->extraStaticBodies.clear();
+    m_impl->extraStaticTriCounts.clear();
+    m_impl->extraStaticTriTotal = 0;
 }
 
 PhysicsBodyId PhysicsWorld::spawnDynamicBox(const Vec3& position, const Vec3& halfExtents, float mass, const Vec3& linearVelocity) {
@@ -434,6 +512,42 @@ PhysicsCharacterState PhysicsWorld::updateCharacter(
     };
 }
 
+PhysicsCharacterState PhysicsWorld::updateCharacterFree3D(float dt, const Vec3& desiredVel3D) {
+    if (!m_impl->hasCharacter) {
+        createCharacter({0.0f, 0.0f, 0.0f});
+    }
+    dt = std::clamp(dt, 1e-4f, 0.05f);
+
+    auto& ch = *m_impl->character;
+    ch.SetLinearVelocity(toJph(desiredVel3D));
+
+    JPH::CharacterVirtual::ExtendedUpdateSettings extSettings{};
+    extSettings.mStickToFloorStepDown = JPH::Vec3::sZero();
+    extSettings.mWalkStairsStepUp = JPH::Vec3::sZero();
+
+    const auto bpFilter = m_impl->physicsSystem.GetDefaultBroadPhaseLayerFilter(Layers::MOVING);
+    const NonSensorObjectLayerFilter objFilter;
+    const JPH::BodyFilter bodyFilter;
+    const JPH::ShapeFilter shapeFilter;
+
+    ch.ExtendedUpdate(
+        dt,
+        JPH::Vec3::sZero(),
+        extSettings,
+        bpFilter,
+        objFilter,
+        bodyFilter,
+        shapeFilter,
+        m_impl->tempAllocator
+    );
+
+    return PhysicsCharacterState{
+        .position = fromJph(ch.GetPosition()),
+        .velocity = fromJph(ch.GetLinearVelocity()),
+        .grounded = (ch.GetGroundState() == JPH::CharacterVirtual::EGroundState::OnGround),
+    };
+}
+
 void PhysicsWorld::clearTriggerZones() {
     auto& bi = m_impl->physicsSystem.GetBodyInterface();
     for (const auto& tz : m_impl->triggers) {
@@ -520,7 +634,7 @@ std::uint32_t PhysicsWorld::dynamicBodyCount() const noexcept {
 }
 
 std::size_t PhysicsWorld::staticTriangleCount() const noexcept {
-    return m_impl->staticTriCount;
+    return m_impl->staticTriCount + m_impl->extraStaticTriTotal;
 }
 
 } // namespace vge

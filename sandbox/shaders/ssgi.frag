@@ -25,10 +25,11 @@ layout(set = 0, binding = 0) uniform SceneUBO {
     vec4 fogColorDensity;
     vec4 fogHeightParams;
     vec4 params;
-    PointLight pointLights[8];
+    PointLight pointLights[16];
     vec4 skyboxParams;
     vec4 giParams;
     vec4 shCoeffs[9];
+    vec4 envStateParams;
 } scene;
 
 layout(set = 1, binding = 0) uniform sampler2D hdrColorTex;
@@ -70,12 +71,17 @@ void main() {
     }
 
     float centerDepth = texture(depthTex, inUV).r;
-    if (centerDepth >= 0.9999) {
+    if (centerDepth >= 0.99998) {
         outSsgi = vec4(0.0);
         return;
     }
 
     vec3 P = reconstructViewPos(inUV, centerDepth);
+    float viewDist = max(0.1, -P.z);
+    if (viewDist > 95.0) {
+        outSsgi = vec4(0.0);
+        return;
+    }
     vec2 texel = 1.0 / vec2(textureSize(depthTex, 0));
 
     vec3 Pdx = reconstructViewPos(inUV + vec2(texel.x, 0.0), texture(depthTex, inUV + vec2(texel.x, 0.0)).r) - P;
@@ -107,6 +113,8 @@ void main() {
     vec3 bounceSum = vec3(0.0);
     float hitCount = 0.0;
 
+    float minDz = 0.05 + viewDist * 0.009;
+    float maxDz = pc.thickness + viewDist * 0.04;
     for (int r = 0; r < 8; ++r) {
         vec3 rayDir = normalize(TBN * HEMI_DIRS[r]);
         float ndl = max(dot(N, rayDir), 0.0);
@@ -123,11 +131,11 @@ void main() {
             if (suv.x < 0.01 || suv.x > 0.99 || suv.y < 0.01 || suv.y > 0.99) break;
 
             float sd = texture(depthTex, suv).r;
-            if (sd >= 0.9999) continue;
+            if (sd >= 0.99998) continue;
 
             vec3 geomPos = reconstructViewPos(suv, sd);
             float dz = geomPos.z - marchPos.z;
-            if (dz > 0.04 && dz < pc.thickness) {
+            if (dz > minDz && dz < maxDz) {
                 vec3 hitCol = min(texture(hdrColorTex, suv).rgb, vec3(5.5));
                 float distFade = 1.0 - smoothstep(0.15, 1.0, tNorm);
                 float edgeFade = smoothstep(0.0, 0.08, suv.x) * smoothstep(1.0, 0.92, suv.x)
@@ -139,5 +147,6 @@ void main() {
         }
     }
 
-    outSsgi = vec4(bounceSum * (1.0 / 8.0), hitCount * (1.0 / 8.0));
+    float distFadeAll = 1.0 - smoothstep(52.0, 90.0, viewDist);
+    outSsgi = vec4(bounceSum * (1.0 / 8.0) * distFadeAll, hitCount * (1.0 / 8.0) * distFadeAll);
 }

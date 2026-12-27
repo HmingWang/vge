@@ -556,11 +556,11 @@ int main() {
         std::println("[PASS] Verified all 5 Wuxia spell/dodge/gourd WAV SFX assets");
     }
 
-    // 18. Verify all 16 compiled SPIR-V shaders exist for the UE5 RenderGraph pipeline
+    // 18. Verify all 18 compiled SPIR-V shaders exist for the UE5 RenderGraph pipeline
     {
         const std::filesystem::path spvDir = "build/debug/sandbox/shaders";
         for (const char* spv : {
-            "shadow.vert.spv", "pbr.vert.spv", "pbr.frag.spv",
+            "shadow.vert.spv", "pbr.vert.spv", "pbr.frag.spv", "water.vert.spv", "water.frag.spv",
             "sky.vert.spv", "sky.frag.spv",
             "ssao.frag.spv", "ssao_blur.frag.spv",
             "ssgi.frag.spv", "ssgi_blur.frag.spv",
@@ -573,7 +573,7 @@ int main() {
                 return 1;
             }
         }
-        std::println("[PASS] Verified all 16 compiled SPIR-V shaders for VGE 2.2 RenderGraph");
+        std::println("[PASS] Verified all 18 compiled SPIR-V shaders for VGE 2.4 RenderGraph");
     }
 
     // 19. Verify Hermite Easing, findClipByName, findBoneIndex & AnimatorComponent API (VGE 2.1)
@@ -827,6 +827,379 @@ int main() {
             return 1;
         }
         std::println("[PASS] Verified 4 HDR skybox presets (5 prefilter mips + SH9) & GI JSON persistence");
+    }
+
+    // 23. Verify Open-World Heightfield Continuity, Terrain Hole Cutouts & Incremental Jolt Chunks (VGE 2.3)
+    {
+        const float hStart = vge::sampleOpenWorldHeight(0.0f, 0.0f);
+        const float hCastle = vge::sampleOpenWorldHeight(0.0f, -92.0f);
+        const float hLakeBed = vge::sampleOpenWorldHeight(0.0f, 72.0f);
+        if (std::abs(hStart - 4.0f) > 0.05f || std::abs(hCastle - 5.0f) > 0.05f || hLakeBed > -10.0f) {
+            std::println(std::cerr, "FAIL: Open-world landmarks height mismatch (start={:.2f}, castle={:.2f}, lakeBed={:.2f})",
+                         hStart, hCastle, hLakeBed);
+            return 1;
+        }
+        // Chunk seam continuity around x=64.0 and z=64.0
+        if (std::abs(vge::sampleOpenWorldHeight(63.99f, 12.0f) - vge::sampleOpenWorldHeight(64.01f, 12.0f)) > 0.08f ||
+            std::abs(vge::sampleOpenWorldHeight(-12.0f, 63.99f) - vge::sampleOpenWorldHeight(-12.0f, 64.01f)) > 0.08f) {
+            std::println(std::cerr, "FAIL: Open-world heightfield discontinuity at chunk seam");
+            return 1;
+        }
+        // Cave & Dungeon terrain holes
+        if (!vge::isTerrainHole(88.0f, -10.0f) || !vge::isTerrainHole(-92.0f, -18.0f) || vge::isTerrainHole(0.0f, 0.0f)) {
+            std::println(std::cerr, "FAIL: Terrain hole cutout check failed");
+            return 1;
+        }
+
+        // Incremental Jolt chunk static mesh add/remove + free 3D character movement
+        vge::PhysicsWorld pw;
+        std::vector<vge::CollisionTriangle> chunkTris;
+        auto pushTri = [&](vge::Vec3 a, vge::Vec3 b, vge::Vec3 c) {
+            vge::CollisionTriangle t; t.a = a; t.b = b; t.c = c; t.normal = {0, 1, 0};
+            chunkTris.push_back(t);
+        };
+        pushTri({-10, 0, -10}, {10, 0, -10}, {10, 0, 10});
+        pushTri({-10, 0, -10}, {10, 0, 10}, {-10, 0, 10});
+        const vge::PhysicsBodyId chunkBid = pw.addStaticMesh(chunkTris);
+        if (chunkBid == vge::kInvalidPhysicsBody || pw.staticTriangleCount() != 2) {
+            std::println(std::cerr, "FAIL: PhysicsWorld::addStaticMesh failed");
+            return 1;
+        }
+        pw.createCharacter({0.0f, 2.0f, 0.0f}, 0.42f, 1.75f);
+        const auto flyState = pw.updateCharacterFree3D(0.05f, {0.0f, 12.0f, 10.0f});
+        if (flyState.position.y <= 2.2f || flyState.position.z <= 0.2f) {
+            std::println(std::cerr, "FAIL: updateCharacterFree3D failed (pos={:.2f},{:.2f},{:.2f})",
+                         flyState.position.x, flyState.position.y, flyState.position.z);
+            return 1;
+        }
+        pw.removeStaticMesh(chunkBid);
+        if (pw.staticTriangleCount() != 0) {
+            std::println(std::cerr, "FAIL: PhysicsWorld::removeStaticMesh did not decrement triangle count");
+            return 1;
+        }
+        std::println("[PASS] Verified Seamless Open-World heightfield, hole cutouts, Jolt chunk streaming & 3D free flight");
+    }
+
+    // 24. Verify Ground Mount, Flying Mount & Underwater Swimming Traversal Controller (VGE 2.3)
+    {
+        const auto waters = vge::openWorldWaterVolumes();
+        const auto interiors = vge::openWorldInteriorZones();
+        vge::TraversalController tc;
+
+        // Ground Mount speed & step-up
+        if (!tc.toggleGroundMount(false) || tc.mode != vge::TraversalMode::GroundMount) {
+            std::println(std::cerr, "FAIL: Ground mount toggle failed");
+            return 1;
+        }
+        const auto gRes = tc.computeDesiredMotion(0.016f, {0, 4.0f, 0}, 0.0f, 0.0f,
+            {.horizMoveDir = {0, 0, -1}}, waters, interiors, {0, 6.0f, 5.0f});
+        if (gRes.useFree3DPhysics || vge::length(gRes.desiredVelocity) < 14.0f || gRes.stepUpHeight < 1.0f) {
+            std::println(std::cerr, "FAIL: Ground mount physics params invalid");
+            return 1;
+        }
+
+        // Flying Mount 3D ascend & boost
+        if (!tc.toggleFlyingMount(false) || tc.mode != vge::TraversalMode::FlyingMount) {
+            std::println(std::cerr, "FAIL: Flying mount toggle failed");
+            return 1;
+        }
+        const auto fRes = tc.computeDesiredMotion(0.016f, {0, 14.0f, 0}, 0.0f, 0.0f,
+            {.horizMoveDir = {0, 0, -1}, .ascendHeld = true, .boostOrWalkHeld = true}, waters, interiors, {0, 16.0f, 6.0f});
+        if (!fRes.useFree3DPhysics || fRes.desiredVelocity.y < 10.0f || vge::length(fRes.desiredVelocity) < 35.0f) {
+            std::println(std::cerr, "FAIL: Flying mount 3D flight/boost invalid");
+            return 1;
+        }
+
+        // Entering deep water in Jade Mirror Lake auto-dismounts into Swimming & drains oxygen underwater
+        const auto wRes = tc.computeDesiredMotion(0.05f, {0.0f, -4.0f, 72.0f}, 0.0f, 0.0f,
+            {.horizMoveDir = {0, 0, 1}, .descendHeld = true}, waters, interiors, {0.0f, -2.5f, 68.0f});
+        if (!wRes.enteredWater || tc.mode != vge::TraversalMode::Swimming || !wRes.useFree3DPhysics || tc.oxygen >= 100.0f) {
+            std::println(std::cerr, "FAIL: Underwater swimming transition or oxygen drain failed (mode={}, O2={:.1f})",
+                         static_cast<int>(tc.mode), tc.oxygen);
+            return 1;
+        }
+
+        // Surfacing refills oxygen
+        const float drainedO2 = tc.oxygen;
+        tc.computeDesiredMotion(0.05f, {0.0f, 2.0f, 40.0f}, 0.0f, 0.0f, {.grounded = true}, waters, interiors, {0.0f, 4.0f, 35.0f});
+        if (tc.oxygen <= drainedO2) {
+            std::println(std::cerr, "FAIL: Oxygen recovery at surface failed");
+            return 1;
+        }
+        std::println("[PASS] Verified Ground Mount, Flying Mount 3D flight & Underwater Swimming + Oxygen");
+    }
+
+    // 25. Verify Seamless Enterable Castle, Cave & Dungeon Interior Transitions (VGE 2.3)
+    {
+        const auto waters = vge::openWorldWaterVolumes();
+        const auto interiors = vge::openWorldInteriorZones();
+        vge::TraversalController tc;
+
+        const auto* castle = vge::findInteriorZoneAt(interiors, {0.0f, 6.0f, -98.0f});
+        const auto* cave   = vge::findInteriorZoneAt(interiors, {116.0f, -6.0f, -10.0f});
+        const auto* dung   = vge::findInteriorZoneAt(interiors, {-134.0f, -8.0f, -18.0f});
+        if (!castle || castle->kind != vge::InteriorKind::Castle ||
+            !cave   || cave->kind   != vge::InteriorKind::Cave ||
+            !dung   || dung->kind   != vge::InteriorKind::Dungeon) {
+            std::println(std::cerr, "FAIL: Missing Castle/Cave/Dungeon interior zone detections");
+            return 1;
+        }
+
+        // Verify flying mount auto-dismounts inside Dungeon & smooth interior lighting dims sun
+        (void)tc.toggleFlyingMount(false);
+        for (int i = 0; i < 40; ++i) {
+            tc.computeDesiredMotion(0.05f, {-134.0f, -8.0f, -18.0f}, 0.0f, 0.0f, {}, waters, interiors, {-130.0f, -6.0f, -18.0f});
+        }
+        if (tc.mode != vge::TraversalMode::OnFoot || tc.interiorBlend < 0.90f || tc.interiorSunScale > 0.15f) {
+            std::println(std::cerr, "FAIL: Dungeon seamless interior transition failed (blend={:.2f}, sunScale={:.2f})",
+                         tc.interiorBlend, tc.interiorSunScale);
+            return 1;
+        }
+        // Verify subterranean Whispering Cavern pool is detected as water
+        const auto cavePool = vge::findWaterSurfaceAt(waters, {119.0f, -10.5f, -10.0f});
+        if (!cavePool || std::abs(*cavePool - (-9.2f)) > 0.05f) {
+            std::println(std::cerr, "FAIL: Subterranean cave pool water volume missing");
+            return 1;
+        }
+        std::println("[PASS] Verified seamless Castle / Cave / Dungeon interior detection, auto-dismount & lighting transition");
+    }
+
+    // 26. Verify Mipmap Chain Level Calculation (anti-aliasing fix for distant terrain stripes)
+    {
+        if (vge::computeMipLevels(256, 256) != 9u || vge::computeMipLevels(1, 1) != 1u ||
+            vge::computeMipLevels(512, 256) != 10u) {
+            std::println(std::cerr, "FAIL: computeMipLevels returned unexpected count");
+            return 1;
+        }
+        std::println("[PASS] Verified texture mipmap chain count calculation (256->9, 512x256->10, 1->1)");
+    }
+
+    // 27. Verify NPC Gravity, Jolt Open-World Grounding & Slope Tracking (Floating NPC Fix)
+    {
+        vge::PhysicsWorld pw;
+        std::vector<vge::CollisionTriangle> slopeTris;
+        auto pushTri = [&](vge::Vec3 a, vge::Vec3 b, vge::Vec3 c) {
+            vge::CollisionTriangle t; t.a = a; t.b = b; t.c = c; t.normal = vge::normalize(vge::cross(b - a, c - a));
+            slopeTris.push_back(t);
+        };
+        // Sloped terrain plane from y=2 at z=-10 to y=6 at z=+10
+        pushTri({-10, 2, -10}, {10, 2, -10}, {10, 6, 10});
+        pushTri({-10, 2, -10}, {10, 6, 10}, {-10, 6, 10});
+        pw.addStaticMesh(slopeTris);
+
+        auto sampler = [&](float x, float z, float topY) -> std::optional<float> {
+            const auto hit = pw.raycast({x, topY, z}, {0.0f, -1.0f, 0.0f}, 80.0f, true);
+            if (hit.hit && std::abs(hit.normal.y) > 0.35f) return hit.point.y;
+            return std::nullopt;
+        };
+
+        vge::CombatSystem c;
+        vge::Vec3 playerPos{0.0f, 6.0f, 10.0f};
+        float playerYaw = 180.0f;
+        // Spawn NPC 6m above the slope at (0, 10, 0) where true ground y == 4.0
+        const std::uint32_t npcId = c.addEnemy("SlopeGuard", 901, {0.0f, 10.0f, 0.0f}, 200.0f, 80.0f, 15.0f, false);
+        c.enemies[0].grounded = false;
+
+        for (int i = 0; i < 60; ++i) {
+            c.update(0.02f, playerPos, playerYaw, {}, nullptr, sampler);
+        }
+        const auto* npc = c.findEnemy(npcId);
+        const auto expectedOpt = sampler(npc->position.x, npc->position.z, npc->position.y + 2.0f);
+        if (!expectedOpt || !npc->grounded || std::abs(npc->position.y - *expectedOpt) > 0.03f) {
+            std::println(std::cerr, "FAIL: NPC failed to land/track slope (y={:.3f}, ground={:.3f}, grounded={})",
+                         npc->position.y, expectedOpt.value_or(-999.0f), npc->grounded);
+            return 1;
+        }
+        const float expectedGround = *expectedOpt;
+        // Defeated NPC must remain grounded
+        c.enemies[0].hp = 0.0f;
+        c.enemies[0].aiState = vge::EnemyAiState::Dead;
+        c.update(0.02f, playerPos, playerYaw, {}, nullptr, sampler);
+        if (std::abs(npc->position.y - expectedGround) > 0.03f) {
+            std::println(std::cerr, "FAIL: Defeated NPC floated off ground");
+            return 1;
+        }
+        std::println("[PASS] Verified NPC gravity landing, Jolt open-world slope tracking & grounded death pose");
+    }
+
+    // 28. Verify System CJK TrueType Font Discovery & Retina 2x Dear ImGui Chinese Glyph Atlas Build
+    {
+        const auto fontPath = vge::findSystemChineseFontPath();
+        if (!fontPath) {
+            std::println(std::cerr, "FAIL: No system Chinese TrueType font found");
+            return 1;
+        }
+        // Verify every previously missing CJK glyph & geometric symbol used across the UI
+        static constexpr std::array<std::uint32_t, 33> kSampleCjk{
+            0x5929, // 天
+            0x9ED1, // 黑
+            0x66DC, // 曜
+            0x9F99, // 龙
+            0x6CF3, // 泳
+            0x57CE, // 城
+            0x8D44, // 资
+            0x7BA1, // 管
+            0x5C42, // 层
+            0x68C0, // 检
+            0x63A7, // 控
+            0x6682, // 暂
+            0x6B65, // 步
+            0x521B, // 创
+            0x805A, // 聚
+            0x64CE, // 擎
+            0x6E32, // 渲
+            0x6D4F, // 浏
+            0x8F91, // 辑
+            0x66DD, // 曝
+            0x7CD9, // 糙
+            0x6C1B, // 氛
+            0x5C4F, // 屏
+            0x9ABC, // 骼
+            0x4FA0, // 侠
+            0x6869, // 桩
+            0x62DF, // 拟
+            0x7119, // 焙
+            0x5C14, // 尔
+            0x938F, // 鎏
+            0x5043, // 偃
+            0x25A0, // ■
+            0x25C6, // ◆
+        };
+        if (!vge::verifyChineseImGuiFontBuild(kSampleCjk, 13.5f, 2.0f)) {
+            std::println(std::cerr, "FAIL: ImGui Retina 2x Chinese font atlas failed to build or missed glyphs from '{}'",
+                         fontPath->string());
+            return 1;
+        }
+        std::println("[PASS] Verified Retina 2x Chinese UI font discovery & crisp glyph atlas ({})", fontPath->filename().string());
+    }
+
+    // 29. Verify ResourceManager classification, scanning, search, refcount & hot-reload modification detection
+    {
+        if (vge::classifyResourceType("hero.glb") != vge::ResourceType::Model ||
+            vge::classifyResourceType("char.m2") != vge::ResourceType::Model ||
+            vge::classifyResourceType("skin.blp") != vge::ResourceType::Texture ||
+            vge::classifyResourceType("env.hdr") != vge::ResourceType::Hdri ||
+            vge::classifyResourceType("bgm.wav") != vge::ResourceType::Audio ||
+            vge::classifyResourceType("level.vgescene") != vge::ResourceType::Scene ||
+            vge::classifyResourceType("pbr.spv") != vge::ResourceType::Shader) {
+            std::println(std::cerr, "FAIL: ResourceManager::classifyResourceType mismatch");
+            return 1;
+        }
+        if (vge::formatByteSize(512) != "512 B" ||
+            vge::formatByteSize(2048) != "2.0 KB" ||
+            vge::formatByteSize(3ull * 1024ull * 1024ull) != "3.00 MB") {
+            std::println(std::cerr, "FAIL: formatByteSize mismatch");
+            return 1;
+        }
+
+        vge::ResourceManager rm;
+        const std::filesystem::path assetsDir = "sandbox/assets";
+        if (!rm.addRoot("TestAssets", assetsDir)) {
+            std::println(std::cerr, "FAIL: ResourceManager failed to add asset root '{}'", assetsDir.string());
+            return 1;
+        }
+        const std::size_t scanned = rm.scanAllRoots();
+        if (scanned == 0) {
+            std::println(std::cerr, "FAIL: ResourceManager scanned 0 files");
+            return 1;
+        }
+        const auto audioHits = rm.query(vge::ResourceType::Audio, "bgm", false);
+        if (audioHits.empty() || audioHits.front()->displayName != "bgm_stormwind.wav") {
+            std::println(std::cerr, "FAIL: ResourceManager query(Audio, \"bgm\") missed bgm_stormwind.wav");
+            return 1;
+        }
+
+        // Lifecycle & modification detection on temporary file
+        const auto tmpFile = std::filesystem::temp_directory_path() / "vge_rm_hotreload_test.png";
+        {
+            std::ofstream ofs(tmpFile, std::ios::binary);
+            ofs << "initial";
+        }
+        rm.markLoading(tmpFile);
+        if (const auto* e = rm.findByPath(tmpFile); !e || e->status != vge::ResourceStatus::Loading) {
+            std::filesystem::remove(tmpFile);
+            std::println(std::cerr, "FAIL: ResourceManager markLoading state mismatch");
+            return 1;
+        }
+        rm.markLoaded(tmpFile, 4096);
+        const auto* loadedEntry = rm.findByPath(tmpFile);
+        if (!loadedEntry || loadedEntry->status != vge::ResourceStatus::Loaded || loadedEntry->refCount != 1) {
+            std::filesystem::remove(tmpFile);
+            std::println(std::cerr, "FAIL: ResourceManager markLoaded state/refCount mismatch");
+            return 1;
+        }
+        // Advance last_write_time by +5s to trigger hot-reload detection deterministically
+        std::error_code ec;
+        const auto oldTime = std::filesystem::last_write_time(tmpFile, ec);
+        std::filesystem::last_write_time(tmpFile, oldTime + std::chrono::seconds(5), ec);
+        const auto modifiedIds = rm.detectModifiedAssets();
+        if (modifiedIds.size() != 1 || rm.findByPath(tmpFile)->status != vge::ResourceStatus::Modified) {
+            std::filesystem::remove(tmpFile);
+            std::println(std::cerr, "FAIL: ResourceManager detectModifiedAssets missed modified file");
+            return 1;
+        }
+        rm.releaseRef(tmpFile);
+        const std::size_t resetCount = rm.releaseUnusedEntries();
+        std::filesystem::remove(tmpFile, ec);
+        if (resetCount != 1 || rm.findByPath(tmpFile)->status != vge::ResourceStatus::Unloaded) {
+            std::println(std::cerr, "FAIL: ResourceManager releaseUnusedEntries failed to reset status");
+            return 1;
+        }
+
+        const auto stats = rm.computeStats(nullptr);
+        std::println("[PASS] Verified ResourceManager ({} files indexed, query, refCount & hot-reload detection)",
+                     stats.indexedFileCount);
+    }
+
+    // 30. Verify UE5/Unity 5-Zone Docked Editor Layout Solver (Bounds, Zero Overlap & Minimum Viewport Guarantee)
+    {
+        auto overlapArea = [](const vge::UiRect& a, const vge::UiRect& b) noexcept -> float {
+            if (!a.valid() || !b.valid()) return 0.0f;
+            const float x0 = std::max(a.x, b.x);
+            const float y0 = std::max(a.y, b.y);
+            const float x1 = std::min(a.right(), b.right());
+            const float y1 = std::min(a.bottom(), b.bottom());
+            return (x1 > x0 && y1 > y0) ? (x1 - x0) * (y1 - y0) : 0.0f;
+        };
+        auto checkLayout = [&](const vge::EditorLayoutConfig& cfg, const char* tag) -> bool {
+            const auto l = vge::computeEditorLayout(cfg);
+            const std::array<vge::UiRect, 6> rects{
+                l.toolbar, l.hierarchy, l.inspector, l.bottomDrawer, l.statusBar, l.viewport
+            };
+            for (const auto& r : rects) {
+                if (!r.valid()) continue;
+                if (r.x < -0.5f || r.y < -0.5f ||
+                    r.right() > cfg.displayWidth + 0.5f ||
+                    r.bottom() > cfg.displayHeight + 0.5f) {
+                    std::println(std::cerr, "FAIL: layout '{}' rect out of bounds ({:.1f},{:.1f},{:.1f},{:.1f})",
+                                 tag, r.x, r.y, r.w, r.h);
+                    return false;
+                }
+            }
+            for (std::size_t i = 0; i < rects.size(); ++i) {
+                for (std::size_t j = i + 1; j < rects.size(); ++j) {
+                    if (overlapArea(rects[i], rects[j]) > 0.5f) {
+                        std::println(std::cerr, "FAIL: layout '{}' rects {} and {} overlap", tag, i, j);
+                        return false;
+                    }
+                }
+            }
+            if (!l.viewport.valid() || l.viewport.w < 200.0f || l.viewport.h < 120.0f) {
+                std::println(std::cerr, "FAIL: layout '{}' viewport too small ({:.1f}x{:.1f})",
+                             tag, l.viewport.w, l.viewport.h);
+                return false;
+            }
+            return true;
+        };
+
+        if (!checkLayout({.displayWidth = 1600.0f, .displayHeight = 960.0f, .editorActive = true}, "1600x960") ||
+            !checkLayout({.displayWidth = 1280.0f, .displayHeight = 720.0f, .editorActive = true}, "1280x720") ||
+            !checkLayout({.displayWidth = 800.0f,  .displayHeight = 600.0f, .editorActive = true}, "800x600") ||
+            !checkLayout({.displayWidth = 1600.0f, .displayHeight = 960.0f, .editorActive = true, .showBottomDrawer = false}, "no-bottom") ||
+            !checkLayout({.displayWidth = 1280.0f, .displayHeight = 720.0f, .editorActive = false}, "pure-play")) {
+            return 1;
+        }
+        std::println("[PASS] Verified UE5/Unity 5-zone docked layout solver (bounds, zero overlap, min viewport)");
     }
 
     return 0;
