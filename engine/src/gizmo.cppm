@@ -3,7 +3,6 @@ export module vge:gizmo;
 import std;
 import :math;
 import :pbr;
-import :combat;
 
 export namespace vge {
 
@@ -134,72 +133,18 @@ inline EditorLayoutRects computeEditorLayout(const EditorLayoutConfig& cfg) noex
     return out;
 }
 
-// Gameplay HUD state for the Black Myth: Wukong & Action-Combat overlay
-struct WowHudState {
-    std::string characterName = "天命人";
-    std::string currentZone = "青云大世界";
-    std::string discoveryBanner;
-    float discoveryAlpha = 0.0f;
-    float hpRatio = 1.0f;
-    float staminaRatio = 1.0f;
-    float manaRatio = 1.0f;
-    float poiseRatio = 1.0f;
-    float focusPoints = 0.0f; // 0..300 (3 golden orbs)
-    int gourdCharges = 5;
-    int maxGourdCharges = 5;
-    float cdImmobilize = 0.0f;
-    float cdRockSolid = 0.0f;
-    float cdCloudStep = 0.0f;
-    std::string stanceLabel = "劈棍势";
-    bool cloudStepActive = false;
-    bool rockSolidActive = false;
-    bool nearShrine = false;
-
-    // Boss bar (hidden when no living boss)
-    std::string bossName;
-    float bossHpRatio = 0.0f;
-    float bossPoiseRatio = 0.0f;
-    int bossPhase = 1;
-
-    // Dramatic center combat callout ("PERFECT DODGE!", "SEE-THROUGH!", "PHASE II")
-    std::string calloutText;
-    Vec4 calloutColor{1.0f, 0.88f, 0.32f, 1.0f};
-    float calloutAlpha = 0.0f;
-
-    bool grounded = true;
-    bool editorPanelsVisible = true;
-    UiRect viewportRect{}; // Optional 3D viewport safe rectangle (editor docked mode)
+// Generic 3D viewport overlay state (camera telemetry, async loading badge, hints)
+struct ViewportOverlayState {
+    UiRect viewportRect{};
+    bool editorActive = true;
+    std::string cameraModeLabel;
+    std::string activeSceneLabel;
     std::string asyncLoadingLabel;
-    float yawDeg = 0.0f;
-    Vec3 playerPos{};
-    bool attackActive = false;
-    std::string combatStateLabel = "待机";
-    std::uint32_t comboCount = 0;
-    float comboPulse = 0.0f;
-    bool perfectParryReady = false;
-    bool iFrameActive = false;
-    bool hitFlashActive = false;
-
-    // VGE 2.3 Open World, Mounts, Swimming & Seamless Interiors telemetry
-    std::string traversalLabel = "步行";
-    float speedMps = 0.0f;
-    float oxygenRatio = 1.0f;
-    bool showOxygenBar = false;
-    std::string interiorLabel;
-    int chunkX = 0;
-    int chunkZ = 0;
-    int activeChunks = 0;
+    Vec3 focusPosition{};
+    float fps = 0.0f;
+    bool paused = false;
 };
 
-// Action bar click result bitmask (1..6)
-int drawWowGameplayHud(const WowHudState& hud, float viewportWidth, float viewportHeight);
-
-// Projects & draws 3D combat overlays: Lock-On diamond reticle, Enemy HP/Poise bars, Windup `!` warning, & Floating Damage Numbers
-void drawCombatOverlay3D(
-    const CombatSystem& combat,
-    const CameraData& camera,
-    float viewportWidth,
-    float viewportHeight
-);
+void drawViewportOverlay(const ViewportOverlayState& state, float viewportWidth, float viewportHeight);
 
 } // namespace vge

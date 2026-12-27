@@ -146,11 +146,13 @@ protected:
         // Boot straight into VGE 2.3 Seamless Open World (Castle + Cave + Dungeon + Swimming Lake + Mounts!)
         loadSeamlessOpenWorld();
 
-        // Boot with high-detail sculpted AAA Destined One (天命人) wielding Ruyi Golden-Banded Staff!
-        m_charPathInput = (m_assetDir / "wow_demo" / "HeroKnight.m2").string();
+        // Boot with Blood Elf Female HD (bloodelffemale_hd.glb) as default hero, fallback to Destined One!
+        m_charPathInput = kDefaultBloodElfPath;
         m_skinPathInput = (m_assetDir / "wow_demo" / "HeroHordeAlt.blp").string();
-        loadDestinedOneHero();
-        equipWeapon(EquippedWeaponKind::RuyiStaff);
+        m_equippedWeaponKind = EquippedWeaponKind::RuyiStaff;
+        if (!loadBloodElfHero()) {
+            equipWeapon(EquippedWeaponKind::RuyiStaff);
+        }
 
         // Spawn destructible-looking Jolt Physics crates near the Starting Highlands Plaza
         spawnDynamicProp("crate", {-4.2f, 4.8f, 4.8f}, {});
@@ -577,6 +579,29 @@ private:
                 }
             }
         }
+    }
+
+    static constexpr const char* kDefaultBloodElfPath =
+        "/Users/xminsky/wow.export/character/bloodelf/female/bloodelffemale_hd.glb";
+
+    bool loadBloodElfHero() {
+        const std::filesystem::path bloodElfPath(kDefaultBloodElfPath);
+        std::error_code ec;
+        if (std::filesystem::exists(bloodElfPath, ec) && !ec) {
+            m_charPathInput = kDefaultBloodElfPath;
+            loadCharacterFromPath(bloodElfPath, 1.0f);
+            if (m_scene.isValid(m_activeCharRoot) && m_currentCharPath == kDefaultBloodElfPath) {
+                m_scene.tag(m_activeCharRoot).name = "血精灵";
+                pushLog("已载入默认角色：血精灵 (bloodelffemale_hd.glb)", ConsoleLogLevel::Info);
+                return true;
+            }
+            pushLog("血精灵模型加载失败，已自动回退至天命人", ConsoleLogLevel::Warn);
+        } else {
+            pushLog(std::format("未找到血精灵模型「{}」，已自动回退至天命人", kDefaultBloodElfPath),
+                    ConsoleLogLevel::Warn);
+        }
+        loadDestinedOneHero();
+        return false;
     }
 
     void loadDestinedOneHero() {
@@ -1266,6 +1291,9 @@ private:
                 if (m_scene.isValid(m_activeCharRoot)) m_scene.destroyEntity(m_activeCharRoot);
                 m_activeCharRoot = m_scene.spawnGltf(gltf, m_player.position, scale);
                 m_currentCharPath = path.string();
+                if (toLowerCopy(path.filename().string()) == "bloodelffemale_hd.glb") {
+                    m_scene.tag(m_activeCharRoot).name = "血精灵";
+                }
                 const auto& skel = m_assets->skeleton(gltf.skeleton);
                 const bool isWowExportRig = std::ranges::any_of(skel.bones, [](const vge::Bone& b) {
                     return b.name.starts_with("bone_");
@@ -2830,6 +2858,8 @@ private:
                 ui::endTabItem();
             }
             if (ui::beginTabItem("角色")) {
+                if (ui::button("血精灵（默认）")) (void)loadBloodElfHero();
+                ui::sameLine();
                 if (ui::button("天命人（精雕）")) loadDestinedOneHero();
                 ui::sameLine();
                 if (ui::button("魔兽骑士")) loadCharacterFromPath(m_assetDir / "wow_demo" / "HeroKnight.m2", 1.0f);
